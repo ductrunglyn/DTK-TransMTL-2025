@@ -1,0 +1,7 @@
+torch
+numpy
+pandas
+rouge_score
+pytorch-crf
+fasttext
+vncorenlp
