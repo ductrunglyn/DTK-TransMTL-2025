@@ -1,0 +1,9 @@
+torch
+numpy
+pandas
+rouge_score
+pytorch-crf
+fasttext
+vncorenlp
+
+git clone https://github.com/vncorenlp/VnCoreNLP.git

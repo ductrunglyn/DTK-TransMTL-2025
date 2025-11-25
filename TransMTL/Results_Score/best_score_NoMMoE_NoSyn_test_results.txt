@@ -1,0 +1,7 @@
+=== FINAL TEST RESULTS (Direct) ===
+Avg Summary Loss: 5.1185
+Avg Key Loss: 0.1410
+ROUGE-1: 0.5736
+ROUGE-2: 0.2041
+ROUGE-L: 0.3304
+Keyphrase F1: 0.3022 (P: 0.3580, R: 0.2615)

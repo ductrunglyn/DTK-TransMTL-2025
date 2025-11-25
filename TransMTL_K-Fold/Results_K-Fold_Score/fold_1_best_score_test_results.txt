@@ -1,0 +1,7 @@
+=== FINAL TEST RESULTS (MMoE) ===
+Avg Summary Loss: 7.4273
+Avg Key Loss: 0.1200
+ROUGE-1: 0.4500
+ROUGE-2: 0.1134
+ROUGE-L: 0.2462
+Keyphrase F1: 0.2386 (P: 0.4235, R: 0.1661)
