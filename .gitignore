@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+data/
+Results_Score/
+logs/
+
+# not part of the code release
+gan_nhan_300/
+bai_bao/
+.diagram-design
