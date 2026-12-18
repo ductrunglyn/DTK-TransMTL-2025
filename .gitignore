@@ -3,6 +3,7 @@ __pycache__/
 data/
 Results_Score/
 logs/
+word_embedding_pretrain/
 
 # not part of the code release
 gan_nhan_300/

@@ -61,13 +61,15 @@ autocast with TF32, which is about 1.9× faster on that GPU.
 
 ## 2. Data
 
-Put the following files in `data/` (or point the environment variables in `transmtl/paths.py` elsewhere):
+Put the following files in `data/` and `word_embedding_pretrain/` (or point the environment variables in
+`transmtl/paths.py` elsewhere):
 
 ```
 data/
   split/train.csv  split/val.csv  split/test.csv     19 513 / 6 504 / 6 504 articles
-  cc.vi.300.bin                                       fastText Vietnamese vectors
   vietnamese_synonyms.json                            synonym groups
+word_embedding_pretrain/
+  cc.vi.300.bin                                       fastText Vietnamese vectors
 ```
 
 - **Split files.** CSV with at least the columns `article_id`, `content` (article text), `summary` (reference
@@ -76,7 +78,7 @@ data/
   paper's data availability section.
 - **fastText.** Download and unzip the Common Crawl Vietnamese vectors:
   ```bash
-  wget https://dl.fbaipublicfiles.com/fasttext/vectors-crawl/cc.vi.300.bin.gz -P data && gunzip data/cc.vi.300.bin.gz
+  wget https://dl.fbaipublicfiles.com/fasttext/vectors-crawl/cc.vi.300.bin.gz -P word_embedding_pretrain && gunzip word_embedding_pretrain/cc.vi.300.bin.gz
   ```
 - **Synonyms.** A JSON object `{"head phrase": ["synonym 1", "synonym 2", ...], ...}` (280 groups in the paper).
 - **Tokenizer.** Already included in `tokenizer/`. Do not retrain it, or checkpoints will not match.
@@ -87,7 +89,7 @@ Environment variables (all optional):
 |---|---|---|
 | `TRANSMTL_DATA_DIR` | `data` | data folder |
 | `TRANSMTL_SPLIT_DIR` | `data/split` | folder with `train.csv`, `val.csv`, `test.csv` |
-| `TRANSMTL_FASTTEXT` | `data/cc.vi.300.bin` | fastText binary |
+| `TRANSMTL_FASTTEXT` | `word_embedding_pretrain/cc.vi.300.bin` | fastText binary |
 | `V3_SYN_PATH` | `data/vietnamese_synonyms.json` | synonym file used for training |
 | `TRANSMTL_RUNS_DIR` | `Results_Score/data_fkd` | checkpoints, predictions and result files |
 | `TRANSMTL_LOGS_DIR` | `logs/data_fkd` | logs written by `run_pipeline` |

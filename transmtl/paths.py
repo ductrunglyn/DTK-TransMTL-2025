@@ -5,9 +5,9 @@ without editing source files. Defaults are relative to the repository root.
 
 | Variable                   | Default                                 | Content                                   |
 |----------------------------|-----------------------------------------|-------------------------------------------|
-| TRANSMTL_DATA_DIR          | <repo>/data                             | data folder (split, fastText, synonyms)   |
+| TRANSMTL_DATA_DIR          | <repo>/data                             | data folder (split, synonyms)             |
 | TRANSMTL_SPLIT_DIR         | <data>/split                            | train.csv, val.csv, test.csv, trainval.csv|
-| TRANSMTL_FASTTEXT          | <data>/cc.vi.300.bin                    | fastText Vietnamese vectors (.bin)        |
+| TRANSMTL_FASTTEXT          | <repo>/word_embedding_pretrain/cc.vi.300.bin | fastText Vietnamese vectors (.bin)   |
 | V3_SYN_PATH                | <data>/vietnamese_synonyms.json         | synonym groups used for training          |
 | TRANSMTL_TOKENIZER_DIR     | <repo>/tokenizer                        | byte-level BPE tokenizer (vocab + merges) |
 | TRANSMTL_RUNS_DIR          | Results_Score/data_fkd                  | checkpoints, predictions, result files    |
@@ -20,7 +20,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 DATA_DIR = os.environ.get("TRANSMTL_DATA_DIR", os.path.join(ROOT, "data"))
 SPLIT_DIR = os.environ.get("TRANSMTL_SPLIT_DIR", os.environ.get("V3_SPLIT_DIR", os.path.join(DATA_DIR, "split")))
-FASTTEXT_PATH = os.environ.get("TRANSMTL_FASTTEXT", os.path.join(DATA_DIR, "cc.vi.300.bin"))
+FASTTEXT_PATH = os.environ.get("TRANSMTL_FASTTEXT",
+                               os.path.join(ROOT, "word_embedding_pretrain", "cc.vi.300.bin"))
 SYNONYM_ORIGINAL_PATH = os.path.join(DATA_DIR, "vietnamese_synonyms.json")
 SYNONYM_TRAIN_ONLY_PATH = os.path.join(DATA_DIR, "vietnamese_synonyms_train_only.json")
 SYNONYM_PATH = os.environ.get("V3_SYN_PATH", SYNONYM_ORIGINAL_PATH)
