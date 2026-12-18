@@ -1,7 +1,8 @@
 """Present / absent gold-keyphrase rate on each split (train / val / test) and on the whole corpus.
 
 Uses the same presence rule as the scorer (transmtl.evaluation._cum_co_trong_bai): a gold phrase is present
-if its normalised token sequence occurs in the whitespace-split normalised article content.
+if its syllable tokens (NFC, lower case, "_" -> space, punctuation removed; transmtl.evaluation.tach_tu_xet_co_mat)
+occur contiguously in the article tokenised the same way (fixed 17/12/2026; before: whitespace split).
 Shows that the absent rate (Table 2) is a property of the corpus, not of the test split.
 Output: Results_Score/phan_bien/TY_LE_VANG_MAT_THEO_TAP.json
 Run from the repo root: python experiments/revision/absent_rate_by_split.py
@@ -12,14 +13,14 @@ from transmtl import paths
 _sys.path.insert(0, paths.BASELINES_DIR)
 import pandas as pd
 from danh_gia import parse_keywords_field, normalize_phrase
-from transmtl.evaluation import _cum_co_trong_bai
+from transmtl.evaluation import _cum_co_trong_bai, tach_tu_xet_co_mat
 
 out, tong_co, tong_vang = {}, 0, 0
 for s in ["train", "val", "test"]:
     d = pd.read_csv(f"{paths.SPLIT_DIR}/{s}.csv")
     co = vang = 0
     for c, k in zip(d.content, d.cleaned_keywords):
-        tu = normalize_phrase(c if isinstance(c, str) else "").split()
+        tu = tach_tu_xet_co_mat(c if isinstance(c, str) else "")  # 17/12
         gs = {normalize_phrase(x) for x in parse_keywords_field(k) if str(x).strip()}
         a = sum(not _cum_co_trong_bai(g, tu) for g in gs)
         co += len(gs) - a; vang += a

@@ -155,8 +155,17 @@ def novel_ngram_ratio(pred_text: str, source_text: str, n: int = 2) -> float:
 
 
 
+def tach_tu_xet_co_mat(text: str) -> List[str]:
+    """Token dung de xet mot cum co trong bai hay khong (17/12/2026).
+    Cung bo tach am tiet voi ROUGE: NFC, chu thuong, '_' -> khoang trang, chi giu day chu-so (bo moi dau cau).
+    Ap dung GIONG NHAU cho cum tu khoa va cho van ban bai. Ban cu tach bai theo khoang trang nen dau cau dinh vao
+    tu ("tao." != "tao") va cum co trong bai bi xep nham sang nhom vang mat."""
+    return tach_am_tiet(str(text).replace("_", " "))
+
+
 def _cum_co_trong_bai(cum: str, tu_nguon: List[str]) -> bool:
-    kt = normalize_phrase(cum).split()
+    """tu_nguon PHAI la tach_tu_xet_co_mat(van_ban_bai)."""
+    kt = tach_tu_xet_co_mat(cum)
     n = len(kt)
     if n == 0 or n > len(tu_nguon):
         return False
@@ -186,7 +195,7 @@ def evaluate_keyphrase_full(predictions, groundtruth, sources=None):
         m_khop += len(khop); m_pred += len(ps); m_that += len(gs)
         f1_theo_bai.append(_prf(len(khop), len(ps), len(gs))["F1-score"])
         if sources is not None:
-            tu = normalize_phrase(sources[i]).split()
+            tu = tach_tu_xet_co_mat(sources[i])
             gs_co = {g for g in gs if _cum_co_trong_bai(g, tu)}
             gs_vang = gs - gs_co
             ps_co = {p for p in ps if _cum_co_trong_bai(p, tu)}

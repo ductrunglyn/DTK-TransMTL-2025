@@ -8,13 +8,13 @@ import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.joi
 from transmtl import paths
 import ast, json, os, pickle, sys, unicodedata
 import numpy as np, pandas as pd
-from transmtl.evaluation import normalize_phrase, tao_rouge_scorer, _cum_co_trong_bai
+from transmtl.evaluation import normalize_phrase, tao_rouge_scorer, _cum_co_trong_bai, tach_tu_xet_co_mat
 R = "Results_Score/data_fkd/du_doan/"; K = paths.BASELINES_DIR + "/ket_qua/"
 SEEDS = [42, 41, 43]; sfx = lambda s: "" if s == 42 else f"_S{s}"
 v0 = pickle.load(open(R + "SinhTK_CQK_GSG2_FTMT_test_fkd_bau_cum.pkl", "rb")); ids = v0["article_id"]; N = len(ids)
 GOLD = dict(zip(ids, v0["gold_kws"]))
 te = pd.read_csv(paths.SPLIT_DIR + "/test.csv").set_index("article_id")
-SRC = {i: normalize_phrase(unicodedata.normalize("NFC", str(te.loc[i, "content"]).strip())).split() for i in ids}
+SRC = {i: tach_tu_xet_co_mat(str(te.loc[i, "content"])) for i in ids}  # 17/12: bo dau cau (truoc: tach theo khoang trang)
 GS = {i: {normalize_phrase(x) for x in GOLD[i] if str(x).strip()} for i in ids}
 GS_CO = {i: {g for g in GS[i] if _cum_co_trong_bai(g, SRC[i])} for i in ids}
 sc = tao_rouge_scorer()

@@ -11,7 +11,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, ROOT)
 import numpy as np
 from transmtl import paths
-from transmtl.evaluation import evaluate_keyphrase_full, _cum_co_trong_bai
+from transmtl.evaluation import evaluate_keyphrase_full, _cum_co_trong_bai, tach_tu_xet_co_mat
 sys.path.insert(0, paths.BASELINES_DIR)
 from danh_gia import normalize_phrase
 from du_lieu import doc_tap
@@ -37,7 +37,7 @@ def counts(pred):
     c = np.zeros((len(pred), 9))
     for k, (pr, gt, s) in enumerate(zip(pred, gold, src)):
         ps = {normalize_phrase(x) for x in pr if str(x).strip()}; gs = {normalize_phrase(x) for x in gt if str(x).strip()}
-        tu = normalize_phrase(s).split()
+        tu = tach_tu_xet_co_mat(s)  # 17/12
         gp = {g for g in gs if _cum_co_trong_bai(g, tu)}; pp = {p for p in ps if _cum_co_trong_bai(p, tu)}
         ga, pa = gs - gp, ps - pp
         c[k] = [len(ps & gs), len(ps), len(gs), len(pp & gp), len(pp), len(gp), len(pa & ga), len(pa), len(ga)]
