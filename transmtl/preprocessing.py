@@ -56,8 +56,14 @@ def compute_file_sha256(path: str) -> str:
             h.update(chunk)
     return h.hexdigest()
 
-def build_corpus_from_csv(csv_file, out_corpus_path, text_col="content", summary_col="summary", keywords_col="keywords"):
+def build_corpus_from_csv(csv_file, out_corpus_path, text_col="content", summary_col="summary", keywords_col="cleaned_keywords"):
+    # Same corpus as the tokenizer was built from (and as HeirMTL / TransMTL_OntoKG): article, summary and the
+    # phrases of cleaned_keywords, each NFC-normalised on its own line. On data/split/trainval.csv this
+    # reproduces tokenizer/corpus.sha256, and re-training BPE on it reproduces vocab.json and merges.txt.
     df = pd.read_csv(csv_file)
+    if keywords_col not in df.columns:
+        raise ValueError(f"CSV '{csv_file}' is missing the required column '{keywords_col}'. "
+                         f"Columns found: {list(df.columns)}.")
     os.makedirs(os.path.dirname(out_corpus_path) or ".", exist_ok=True)
     with open(out_corpus_path, "w", encoding="utf-8") as fout:
         for _, row in df.iterrows():
@@ -67,14 +73,11 @@ def build_corpus_from_csv(csv_file, out_corpus_path, text_col="content", summary
             s = normalize_text(row.get(summary_col, ""))
             if s:
                 fout.write(s + "\n")
-            kws = str(row.get(keywords_col, ""))
-            if kws:
-                for kw in kws.split(","):
-                    kw = kw.strip()
-                    if kw:
-                        kwn = normalize_text(kw)
-                        fout.write(kwn + "\n")
-    logger.info(f"✅ Built corpus at {out_corpus_path}")
+            for kw in parse_keywords_field(row.get(keywords_col, "")):
+                kwn = normalize_text(kw)
+                if kwn:
+                    fout.write(kwn + "\n")
+    logger.info(f"Built corpus at {out_corpus_path}")
 
 def train_bpe_tokenizer(corpus_path, out_dir, vocab_size, min_frequency):
     os.makedirs(out_dir, exist_ok=True)
