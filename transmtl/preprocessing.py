@@ -87,42 +87,59 @@ def train_bpe_tokenizer(corpus_path, out_dir, vocab_size, min_frequency):
     tokenizer.save_model(out_dir)
     logger.info(f"✅ Trained BPE tokenizer and saved to {out_dir} (vocab.json + merges.txt)")
 
+ALLOW_TOKENIZER_TRAINING_ENV = "TRANSMTL_ALLOW_TOKENIZER_TRAINING"
+
+
 def ensure_tokenizer_for_csv(csv_file, vocab_size, min_frequency, tokenizer_dir="vocab_subword", corpus_name="corpus.txt"):
+    """Check that the tokenizer in tokenizer_dir was built from the text of csv_file.
+
+    The released checkpoints only work with the tokenizer shipped in tokenizer/, so this function never
+    replaces an existing tokenizer: if the corpus checksum differs it raises an error. A new tokenizer is
+    trained only when tokenizer_dir has no tokenizer yet AND the environment variable
+    TRANSMTL_ALLOW_TOKENIZER_TRAINING=1 is set; otherwise a missing tokenizer is also an error.
+    The corpus used for the checksum is written to a temporary file, never into tokenizer_dir.
+    """
+    import tempfile
     vocab_path = os.path.join(tokenizer_dir, "vocab.json")
     merges_path = os.path.join(tokenizer_dir, "merges.txt")
-    corpus_path = os.path.join(tokenizer_dir, corpus_name)
     sha_path = os.path.join(tokenizer_dir, "corpus.sha256")
+    allow = os.environ.get(ALLOW_TOKENIZER_TRAINING_ENV) == "1"
 
-    # If the tokenizer and its checksum exist, compare without rebuilding the corpus
-    if os.path.exists(vocab_path) and os.path.exists(merges_path) and os.path.exists(sha_path):
-        build_corpus_from_csv(csv_file, corpus_path)
-        new_sha = compute_file_sha256(corpus_path)
-        try:
-            with open(sha_path, "r", encoding="utf-8") as f:
-                old_sha = f.read().strip()
-        except Exception:
-            old_sha = None
-
+    if os.path.exists(vocab_path) or os.path.exists(merges_path):
+        if not (os.path.exists(vocab_path) and os.path.exists(merges_path)):
+            raise RuntimeError(f"Incomplete tokenizer in '{tokenizer_dir}': vocab.json and merges.txt are both "
+                               "required. Restore the files of tokenizer/ from the repository.")
+        if not os.path.exists(sha_path):
+            logger.warning(f"No corpus.sha256 in '{tokenizer_dir}'; using the tokenizer without a checksum test.")
+            return tokenizer_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus_path = os.path.join(tmp, corpus_name)
+            build_corpus_from_csv(csv_file, corpus_path)
+            new_sha = compute_file_sha256(corpus_path)
+        with open(sha_path, "r", encoding="utf-8") as f:
+            old_sha = f.read().strip()
         if old_sha == new_sha:
-            logger.info("Tokenizer exists and corpus checksum unchanged -> skipping tokenizer training.")
+            logger.info("Tokenizer exists and corpus checksum unchanged -> using it.")
             return tokenizer_dir
-        else:
-            logger.info("Tokenizer exists but corpus changed -> re-training tokenizer.")
-            train_bpe_tokenizer(corpus_path, tokenizer_dir, vocab_size=vocab_size, min_frequency=min_frequency)
-            with open(sha_path, "w", encoding="utf-8") as f:
-                f.write(compute_file_sha256(corpus_path))
-            return tokenizer_dir
+        raise RuntimeError(
+            f"The tokenizer in '{tokenizer_dir}' was not built from the text of '{csv_file}' "
+            f"(corpus checksum {new_sha[:12]}... != {old_sha[:12]}...). The tokenizer is NOT re-trained, because "
+            "the checkpoints only work with the original tokenizer. Use the fixed split loaders "
+            "(get_loaders_presplit), pass ensure_tokenizer=False, or point TRANSMTL_TOKENIZER_DIR to an empty "
+            f"folder and set {ALLOW_TOKENIZER_TRAINING_ENV}=1 to build a separate tokenizer.")
 
-    # Otherwise create the corpus and train the tokenizer
-    logger.info(f"Tokenizer missing or incomplete in {tokenizer_dir}. Building corpus and training tokenizer...")
+    if not allow:
+        raise RuntimeError(
+            f"No tokenizer in '{tokenizer_dir}'. Restore tokenizer/ from the repository or set "
+            "TRANSMTL_TOKENIZER_DIR; to build a new tokenizer in this empty folder, set "
+            f"{ALLOW_TOKENIZER_TRAINING_ENV}=1.")
+    logger.info(f"Tokenizer missing in {tokenizer_dir} and {ALLOW_TOKENIZER_TRAINING_ENV}=1 -> training a new tokenizer.")
+    os.makedirs(tokenizer_dir, exist_ok=True)
+    corpus_path = os.path.join(tokenizer_dir, corpus_name)
     build_corpus_from_csv(csv_file, corpus_path)
     train_bpe_tokenizer(corpus_path, tokenizer_dir, vocab_size=vocab_size, min_frequency=min_frequency)
-    try:
-        sha = compute_file_sha256(corpus_path)
-        with open(sha_path, "w", encoding="utf-8") as f:
-            f.write(sha)
-    except Exception:
-        logger.warning("Could not write corpus checksum file.")
+    with open(sha_path, "w", encoding="utf-8") as f:
+        f.write(compute_file_sha256(corpus_path))
     return tokenizer_dir
 
 # Character spans of the whitespace-separated words

@@ -135,7 +135,10 @@ word_embedding_pretrain/
 - **Synonyms.** A JSON object `{"head phrase": ["synonym 1", "synonym 2", ...], ...}`. The file used in the paper
   (280 groups) is not part of this repository. Without it the program prints a warning and continues without synonym
   alignment, which is the "w/o Synonym" configuration of the ablation study.
-- **Tokenizer.** Already included in `tokenizer/`. Do not retrain it, or checkpoints will not match.
+- **Tokenizer.** Already included in `tokenizer/`. Do not retrain it, or checkpoints will not match. The code
+  never overwrites it: `transmtl.preprocessing.ensure_tokenizer_for_csv` raises an error when the corpus
+  checksum does not match, and trains a new tokenizer only in an empty folder with
+  `TRANSMTL_ALLOW_TOKENIZER_TRAINING=1`.
 
 Environment variables (all optional):
 
@@ -149,6 +152,7 @@ Environment variables (all optional):
 | `TRANSMTL_LOGS_DIR` | `logs/data_fkd` | logs written by `run_pipeline` |
 | `TRANSMTL_BASELINES_DIR` | `../2025-ICTA-Single_Task/single_task` | single-task baselines (optional, see [Baselines](#baselines)) |
 | `V3_SEED` | `42` | random seed (set by `run_pipeline --seed`) |
+| `TRANSMTL_ALLOW_TOKENIZER_TRAINING` | unset | `1` = allow building a new tokenizer in an empty `TRANSMTL_TOKENIZER_DIR` |
 | `V3_BF16` | unset | `1` = BF16 autocast + TF32 (faster; FP32 if unset) |
 | `V3_DEVICE` | `cuda` | torch device |
 
