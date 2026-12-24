@@ -1,13 +1,15 @@
-"""Tổng hợp 3 SEED (42, 41, 43) cho: TransMTL v4, TransMTL chỉ tóm tắt / chỉ từ khoá, baseline có huấn luyện (09–10/12/2026).
-Hệ nào chưa đủ 3 seed thì ghi số seed đã có. TB ± độ lệch chuẩn mẫu (ddof = 1) giữa các seed.
-Ra Results_Score/phan_bien/BA_SEED.json + in bảng markdown. Chạy lại được bất cứ lúc nào (đọc file kết quả hiện có)."""
+"""Three-seed summary (42, 41, 43) of TransMTL, its single-task variants and the trained baselines, from the existing
+result files. Systems with fewer seeds are reported with the seeds available. Mean +- sample SD (ddof = 1).
+In the system names: "chỉ tóm tắt" = summary only, "chỉ từ khoá" = keyphrases only, "đa nhiệm" = multi-task.
+Output: Results_Score/phan_bien/BA_SEED.json and a Markdown table.
+"""
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..")))  # repo root
 from transmtl import paths
 import json, os, numpy as np
 R = "Results_Score/data_fkd/"; K = paths.BASELINES_DIR + "/ket_qua/"
 SEED = [42, 41, 43]
 
-def tm(ten, s):        # TransMTL: (R-L, F1) theo đúng quy trình chấm (giải mã chọn trên val + bỏ phiếu cụm)
+def tm(ten, s):  # TransMTL: (R-L, F1) with the decoding chosen on validation and phrase voting
     n = ten + ("" if s == 42 else f"_S{s}")
     try:
         rl = json.load(open(R + n + "_test_fkd_giai_ma_tt_results.json"))["tom_tat"]["ROUGE-L"]
@@ -16,7 +18,7 @@ def tm(ten, s):        # TransMTL: (R-L, F1) theo đúng quy trình chấm (gi�
     except FileNotFoundError:
         return None
 
-def bl(thu_muc, s, cu=False):   # baseline single_task: cu=True -> seed 42 không có hậu tố
+def bl(thu_muc, s, cu=False):  # single-task baseline; cu=True: the seed-42 folder has no suffix
     n = thu_muc + ("" if (cu and s == 42) else f"_S{s}")
     p = K + n + "/test_results.json"
     if not os.path.exists(p): return None
@@ -48,8 +50,8 @@ for ten, f in HE:
     rl = tk([x[s][0] for s in co]); f1 = tk([x[s][1] for s in co])
     cb = tk([(x[s][0] + x[s][1]) / 2 for s in co]) if rl and f1 else None
     kq[ten] = {"seed_da_co": co, "R-L": rl, "F1": f1, "Combined": cb}
-# 9 pipeline = {T5-small, TextRank, LexRank} tóm tắt × {TextRank, BiLSTM, PhoBERT} từ khoá, ghép CÙNG seed
-# (TextRank/LexRank không huấn luyện -> dùng một kết quả cho mọi seed)
+# Nine pipelines = {T5-small, TextRank, LexRank} summaries x {TextRank, BiLSTM, PhoBERT} keyphrases, paired by
+# seed (TextRank and LexRank are not trained: one result for all seeds)
 TT = {"T5-small": lambda s: bl("tom_tat_T5-small", s, True), "TextRank": lambda s: bl("tom_tat_TextRank", 42, True),
       "LexRank": lambda s: bl("tom_tat_LexRank", 42, True)}
 TK = {"TextRank": lambda s: bl("tu_khoa_TextRank", 42, True), "BiLSTM": lambda s: bl("tu_khoa_BiLSTM", s, True),
@@ -62,6 +64,6 @@ for a_, ft in TT.items():
 os.makedirs("Results_Score/phan_bien", exist_ok=True)
 json.dump(kq, open("Results_Score/phan_bien/BA_SEED.json", "w"), ensure_ascii=False, indent=1)
 fm = lambda m: "–" if not m else (f"{m['TB']:.4f} ± {m['SD']:.4f}" if m["SD"] is not None else f"{m['TB']:.4f}")
-print("| Hệ | Seed đã có | R-L | F1 | Combined |\n|---|---|---|---|---|")
+print("| System | Seeds | R-L | F1 | Combined |\n|---|---|---|---|---|")
 for ten, v in kq.items():
     print(f"| {ten} | {', '.join(map(str, v['seed_da_co'])) or '–'} | {fm(v['R-L'])} | {fm(v['F1'])} | {fm(v['Combined'])} |")

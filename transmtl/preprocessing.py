@@ -1,4 +1,3 @@
-# train.py
 import logging
 import logging
 import os
@@ -24,12 +23,12 @@ except ImportError:
     try:
         import fasttext_wheel as fasttext
     except ImportError:
-        print("⚠️ Lỗi import fasttext. Vui lòng cài đặt.")
+        print("WARNING: fasttext cannot be imported. Please install it.")
 
 logger = logging.getLogger("preprocessing")
 logger.setLevel(logging.INFO)
 
-# --- 0. HÀM CỐ ĐỊNH SEED ---
+# Random seed
 def seed_everything(seed=42):
     random.seed(seed)
     os.environ['PYTHONHASHSEED'] = str(seed)
@@ -39,11 +38,9 @@ def seed_everything(seed=42):
     torch.cuda.manual_seed_all(seed)
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
-    print(f"🔒 Đã cố định Seed = {seed}")
+    print(f"Random seed = {seed}")
 
-# -------------------------
-# Utils: normalization + corpus creation + tokenizer training + checksum
-# -------------------------
+# Text normalisation, tokenizer corpus, tokenizer training and checksum
 def normalize_text(text: Optional[str]) -> str:
     if text is None:
         return ""
@@ -96,7 +93,7 @@ def ensure_tokenizer_for_csv(csv_file, vocab_size, min_frequency, tokenizer_dir=
     corpus_path = os.path.join(tokenizer_dir, corpus_name)
     sha_path = os.path.join(tokenizer_dir, "corpus.sha256")
 
-    # If tokenizer exists and checksum present, compare without rebuilding corpus.
+    # If the tokenizer and its checksum exist, compare without rebuilding the corpus
     if os.path.exists(vocab_path) and os.path.exists(merges_path) and os.path.exists(sha_path):
         build_corpus_from_csv(csv_file, corpus_path)
         new_sha = compute_file_sha256(corpus_path)
@@ -116,11 +113,10 @@ def ensure_tokenizer_for_csv(csv_file, vocab_size, min_frequency, tokenizer_dir=
                 f.write(compute_file_sha256(corpus_path))
             return tokenizer_dir
 
-    # If tokenizer files missing (or sha missing), create corpus and train
+    # Otherwise create the corpus and train the tokenizer
     logger.info(f"Tokenizer missing or incomplete in {tokenizer_dir}. Building corpus and training tokenizer...")
     build_corpus_from_csv(csv_file, corpus_path)
     train_bpe_tokenizer(corpus_path, tokenizer_dir, vocab_size=vocab_size, min_frequency=min_frequency)
-    # write checksum
     try:
         sha = compute_file_sha256(corpus_path)
         with open(sha_path, "w", encoding="utf-8") as f:
@@ -129,25 +125,20 @@ def ensure_tokenizer_for_csv(csv_file, vocab_size, min_frequency, tokenizer_dir=
         logger.warning("Could not write corpus checksum file.")
     return tokenizer_dir
 
-# -------------------------
-# Helper: get words spans from text (whitespace-based)
-# -------------------------
+# Character spans of the whitespace-separated words
 def get_word_spans(text: str) -> List[Tuple[str, int, int]]:
     spans = []
     for m in re.finditer(r'\S+', text):
         spans.append((m.group(0), m.start(), m.end()))
     return spans
 
-# -------------------------
-# Normalize keyword for matching (strip surrounding punctuation, lower)
-# -------------------------
+# Normalise a keyphrase for matching (strip surrounding punctuation, lower case)
 def normalize_keyword_for_matching(kw: str) -> str:
     if kw is None:
         return ""
     s = unicodedata.normalize("NFC", str(kw)).strip()
     s = re.sub(r'\s+', ' ', s)
     s = s.lower()
-    # strip surrounding punctuation/quotes that often are not part of the phrase
     s = s.strip(" \"'“”‘’(),.:;!?—-[]{}<>")
     return s
 
@@ -166,13 +157,10 @@ def find_token_span_for_keyword(raw_text: str, token_offsets: List[Tuple[int, in
         tok_start = None
         tok_end = None
         for ti, (ts, te) in enumerate(token_offsets):
-            # skip tokens entirely before span
             if te <= idx:
                 continue
-            # tokens entirely after span -> stop scanning
             if ts >= end_char:
                 break
-            # intersection exists
             if tok_start is None:
                 tok_start = ti
             tok_end = ti
@@ -181,9 +169,7 @@ def find_token_span_for_keyword(raw_text: str, token_offsets: List[Tuple[int, in
         start = idx + 1
     return out_spans
 
-# -------------------------
-# Convert subword BIOES -> word BIOES (for evaluation)
-# -------------------------
+# Convert subword BIOES tags to word BIOES tags (for evaluation)
 def subword_labels_to_word_labels(subword_labels: List[int], token_to_word_map: List[int], num_words: int, labels_map: Dict[str,int] = LABELS) -> List[int]:
     O = labels_map["O"]; B = labels_map["B"]; I = labels_map["I"]; E = labels_map["E"]; S = labels_map["S"]
     word_labels = [O] * num_words
@@ -194,32 +180,30 @@ def subword_labels_to_word_labels(subword_labels: List[int], token_to_word_map: 
         if tag == O:
             i += 1
             continue
-        # if single-token S
+        # Single token (S)
         if tag == S:
             w = token_to_word_map[i]
             if 0 <= w < num_words:
                 word_labels[w] = S
             i += 1
             continue
-        # if B: find end (E) or consume until a token labeled E is found
+        # B: look for the closing E
         if tag == B:
             j = i
             while j < n and int(subword_labels[j]) != E:
                 j += 1
             if j >= n:
-                # no explicit E found; treat span until last non-O token
+                # No explicit E: the span ends at the last non-O token
                 j = i
                 while j + 1 < n and int(subword_labels[j + 1]) in (I,):
                     j += 1
-            # token indices i..j inclusive form one keyword span
             w_start = token_to_word_map[i]
             w_end = token_to_word_map[j]
             if w_start == w_end:
-                # entire keyword falls in one word -> S
+                # The phrase lies within one word -> S
                 if 0 <= w_start < num_words:
                     word_labels[w_start] = S
             else:
-                # multiple words
                 if 0 <= w_start < num_words:
                     word_labels[w_start] = B
                 for w in range(w_start + 1, w_end):
@@ -229,25 +213,26 @@ def subword_labels_to_word_labels(subword_labels: List[int], token_to_word_map: 
                     word_labels[w_end] = E
             i = j + 1
             continue
-        # Unexpected tag (I/E) at this point: try to skip
+        # Unexpected I/E tag here: skip it
         i += 1
     return word_labels
 
-# --- Helper Functions ---
+# Embedding matrix from fastText, looked up by raw token string (see embeddings.py for the version used
+# by the main model)
 def load_fasttext_bin_embeddings(word2idx, bin_path, d_model, pad_idx=0, use_synonym=False, synonym_path=None):
     if not os.path.exists(bin_path):
-        print(f"⚠️ LỖI: Không tìm thấy file vector tại '{bin_path}'")
+        print(f"ERROR: vector file not found: '{bin_path}'")
         return None
 
-    print(f"⏳ Đang load FastText model từ {bin_path}...")
+    print(f"Loading the fastText model from {bin_path}...")
     fasttext.FastText.eprint = lambda x: None
     ft_model = fasttext.load_model(bin_path)
     
     vec_dim = ft_model.get_dimension()
     if vec_dim != d_model:
-        print(f"⚠️ CẢNH BÁO: Dimension model ({vec_dim}) KHÁC d_model ({d_model}).")
+        print(f"WARNING: the vector dimension ({vec_dim}) differs from d_model ({d_model}).")
 
-    print("🚀 Đang tạo ma trận embedding cơ sở...")
+    print("Building the embedding matrix...")
     ft_vocab = set(ft_model.get_words())
     vocab_size = len(word2idx)
     embedding_matrix = np.zeros((vocab_size, d_model), dtype='float32')
@@ -256,17 +241,17 @@ def load_fasttext_bin_embeddings(word2idx, bin_path, d_model, pad_idx=0, use_syn
     compound_cnt = 0
     generated_cnt = 0
     
-    # --- BƯỚC 1: Tạo vector cơ bản ---
+    # Step 1: base vectors
     for word, i in word2idx.items():
         if i == pad_idx: continue 
         
-        # Ưu tiên 1: Chính xác
+        # 1a. exact match
         if word in ft_vocab:
             embedding_matrix[i] = ft_model.get_word_vector(word)
             exact_cnt += 1
             continue
             
-        # Ưu tiên 2: Từ ghép (dấu _)
+        # 1b. compound word (joined with _): mean of its parts
         if '_' in word:
             subwords = word.split('_')
             valid_vecs = []
@@ -279,25 +264,24 @@ def load_fasttext_bin_embeddings(word2idx, bin_path, d_model, pad_idx=0, use_syn
                 compound_cnt += 1
                 continue
 
-        # Ưu tiên 3: Generated
+        # 1c. generated from character n-grams
         embedding_matrix[i] = ft_model.get_word_vector(word)
         generated_cnt += 1
             
-    # Giải phóng RAM FastText
     del ft_model 
     del ft_vocab
 
     total_loaded = exact_cnt + compound_cnt + generated_cnt
-    print(f"✅ Đã tạo vector: {total_loaded}/{vocab_size}")
-    print(f"📊 Thống kê chi tiết chất lượng Vector:")
-    print(f"   🔹 Tuyệt đối (Exact Match):   {exact_cnt} từ ({(exact_cnt/total_loaded)*100:.1f}%) - Tốt nhất")
-    print(f"   🔹 Từ ghép (Compositional):   {compound_cnt} từ ({(compound_cnt/total_loaded)*100:.1f}%) - Rất tốt")
-    print(f"   🔸 Tự sinh (Generated):       {generated_cnt} từ ({(generated_cnt/total_loaded)*100:.1f}%) - Khá")
+    print(f"Vectors created: {total_loaded}/{vocab_size}")
+    print(f"Source of the vectors:")
+    print(f"   exact match:   {exact_cnt} ({(exact_cnt/total_loaded)*100:.1f}%)")
+    print(f"   compositional: {compound_cnt} ({(compound_cnt/total_loaded)*100:.1f}%)")
+    print(f"   generated:     {generated_cnt} ({(generated_cnt/total_loaded)*100:.1f}%)")
 
-    # --- BƯỚC 2: Xử lý Từ Đồng Nghĩa (Nếu được bật) ---
+    # Step 2: synonym synchronisation (optional)
     if use_synonym:
         if synonym_path and os.path.exists(synonym_path):
-            print(f"🔄 Đang đồng bộ hóa vector cho từ đồng nghĩa từ: {synonym_path}")
+            print(f"Synchronising synonym vectors from: {synonym_path}")
             try:
                 with open(synonym_path, 'r', encoding='utf-8') as f:
                     synonym_dict = json.load(f)
@@ -305,10 +289,9 @@ def load_fasttext_bin_embeddings(word2idx, bin_path, d_model, pad_idx=0, use_syn
                 synonym_groups_processed = 0
                 
                 for main_word, synonyms in synonym_dict.items():
-                    # 1. Tạo nhóm từ
                     group_raw = [main_word] + synonyms
                     
-                    # 2. Chuẩn hóa (thêm dấu _ để khớp với VnCoreNLP)
+                    # Spelling variants; "_" joins the syllables of a word as VnCoreNLP does
                     group_indices = []
                     for w in group_raw:
                         w_clean = w.strip()
@@ -324,27 +307,23 @@ def load_fasttext_bin_embeddings(word2idx, bin_path, d_model, pad_idx=0, use_syn
                             if v in word2idx:
                                 group_indices.append(word2idx[v])
                     
-                    # Loại bỏ trùng lặp
                     group_indices = list(set(group_indices))
                     
-                    # 3. Đồng bộ vector nếu nhóm có >= 2 từ trong vocab
+                    # Groups with at least two entries in the vocabulary receive their mean vector
                     if len(group_indices) > 1:
-                        # Lấy các vector hiện tại
                         vectors = embedding_matrix[group_indices]
-                        # Tính trung bình
                         mean_vector = np.mean(vectors, axis=0)
-                        # Gán ngược lại
                         embedding_matrix[group_indices] = mean_vector
                         synonym_groups_processed += 1
                 
-                print(f"✅ Đã đồng bộ hóa vector cho {synonym_groups_processed} nhóm từ đồng nghĩa.")
+                print(f"Synchronised the vectors of {synonym_groups_processed} synonym groups.")
                 
             except Exception as e:
-                print(f"⚠️ Lỗi khi xử lý file đồng nghĩa: {e}")
+                print(f"WARNING: the synonym file could not be processed: {e}")
         else:
-            print(f"⚠️ CẢNH BÁO: Bật use_synonym nhưng không tìm thấy file tại '{synonym_path}'")
+            print(f"WARNING: use_synonym is on but '{synonym_path}' was not found")
     else:
-        print("ℹ️ Chế độ đồng nghĩa: TẮT")
+        print("Synonym synchronisation: off")
 
     return embedding_matrix
 
@@ -404,11 +383,7 @@ def evaluate_keyphrase_lists(preds: List[List[str]], golds: List[List[str]]):
     return {"Precision": precision, "Recall": recall, "F1-score": f1}
 
 
-
-# ---------------------------------------------------------------------------
-# THEM 18/11/2026 — chep nguyen van tu TransMTL_FKD (transmtl/preprocessing.py)
-# de doc cot `cleaned_keywords` giong FKD khi chay tren data_split.
-# ---------------------------------------------------------------------------
+# Parser of the `cleaned_keywords` column of the fixed split
 import ast as _ast
 
 

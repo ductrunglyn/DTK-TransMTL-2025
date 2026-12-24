@@ -1,7 +1,8 @@
-# select_summary_decoding.py — chon cach giai ma TOM TAT tren VAL cho mo hinh sinh da train (21/11/2026),
-# roi cham TEST mot lan; tu khoa giu nguyen du doan da cham (cach giai ma tu khoa chon tren val truoc do).
-#   Luoi: greedy | beam K x chan n-gram x do dai toi thieu (BPE). Chon theo R-L tren n_val bai val
-#   (cung tap con co dinh voi scoring.py). Ket qua: <ten>_<hau_to>_giai_ma_tt_results.json + pkl.
+# Stage 3: choose the decoding of summaries on validation, then score the test set once.
+#
+# Grid: greedy | beam size x n-gram blocking x minimum length (BPE), compared by ROUGE-L on a fixed subset
+# of n_val validation articles (the same subset as in scoring.py). Keyphrase predictions are kept.
+# Output: <name>_<suffix>_giai_ma_tt_results.json and a pickle with the predictions.
 from . import paths
 import argparse
 import json
@@ -69,11 +70,11 @@ for ten, *_ in LUOI:
     rl = float(np.mean([sc.score(r, p)["rougeL"].fmeasure for r, p in zip(ref_v, out_v[ten])]))
     dd = float(np.mean([len(p.split()) for p in out_v[ten]]))
     bang[ten] = {"R-L": rl, "do_dai_am_tiet": dd}
-    print(f"[VAL {len(idx)} bai] {ten:22s} R-L {rl:.4f} | {dd:.1f} am tiet", flush=True)
-print(f"[VAL] do dai vang TB {np.mean([len(r.split()) for r in ref_v]):.1f} am tiet", flush=True)
+    print(f"[VAL {len(idx)} articles] {ten:22s} R-L {rl:.4f} | {dd:.1f} syllables", flush=True)
+print(f"[VAL] mean reference length {np.mean([len(r.split()) for r in ref_v]):.1f} syllables", flush=True)
 chon = max(bang, key=lambda t: bang[t]["R-L"])
 cfg_chon = [c for c in LUOI if c[0] == chon]
-print(f"[VAL] chon: {chon}", flush=True)
+print(f"[VAL] selected: {chon}", flush=True)
 
 ref_t, out_t = giai_ma(test_loader, cfg_chon)
 pred = out_t[chon]
@@ -86,7 +87,7 @@ tom_tat = {"ROUGE-1": float(np.mean([x["rouge1"].fmeasure for x in rr])),
            **{f"novel-{n}gram": float(np.mean([novel_ngram_ratio(p, s_, n) for p, s_ in zip(pred, src_te)])) for n in (1, 2, 3)},
            "do_dai_am_tiet_TB": float(np.mean([len(p.split()) for p in pred]))}
 
-# tu khoa: du doan da cham (chon tren val) trong pkl cua lan cham truoc
+# Keyphrases: predictions of the previous scoring run
 cu = pickle.load(open(os.path.join(a.out_dir, "du_doan", f"{a.ten}_{a.hau_to}.pkl"), "rb"))
 kq_cu = json.load(open(ck.replace(".pt", f"_{a.hau_to}_results.json"), encoding="utf-8"))
 tk_chon = cu["tu_khoa_chon"]
@@ -94,11 +95,11 @@ assert [r["article_id"] for r in cu["records"]] == list(ds_te.article_ids)
 f1 = kq_cu["tu_khoa"]["micro"]["F1-score"]
 comb = (tom_tat["ROUGE-L"] + f1) / 2
 print(f"[TEST] {chon}: R-1 {tom_tat['ROUGE-1']:.4f} R-2 {tom_tat['ROUGE-2']:.4f} R-L {tom_tat['ROUGE-L']:.4f} | "
-      f"Key-F1 ({tk_chon}) {f1:.4f} | Combined {comb:.4f} (truoc: R-L {kq_cu['tom_tat']['ROUGE-L']:.4f}, "
+      f"Key-F1 ({tk_chon}) {f1:.4f} | Combined {comb:.4f} (before: R-L {kq_cu['tom_tat']['ROUGE-L']:.4f}, "
       f"Combined {kq_cu['Combined']:.4f})", flush=True)
 
 
-# bootstrap ghep cap theo bai so voi pipeline single-task
+# Paired bootstrap over articles against the single-task pipelines
 def dem(p, g):
     ps = {normalize_phrase(x) for x in p if str(x).strip()}; gs = {normalize_phrase(x) for x in g if str(x).strip()}
     return len(ps & gs), len(ps), len(gs)
@@ -115,7 +116,7 @@ ids = list(ds_te.article_ids)
 gold = {r["article_id"]: r["gold_kws"] for r in cu["records"]}
 k_ta = np.array([dem(r[f"pred_kws_{tk_chon}"], r["gold_kws"]) for r in cu["records"]])
 so_sanh = {}
-if os.path.isdir(B):   # optional: paired bootstrap against the single-task baselines (TRANSMTL_BASELINES_DIR)
+if os.path.isdir(B):  # optional: needs the single-task baselines (TRANSMTL_BASELINES_DIR)
     t5 = {d["id"]: float(d["rl"]) for d in pickle.load(open(B + "tom_tat_T5-small/du_doan.pkl", "rb"))}
     t5_rl = np.array([t5[i] for i in ids])
     rng = np.random.RandomState(42)
@@ -130,7 +131,7 @@ if os.path.isdir(B):   # optional: paired bootstrap against the single-task base
                         for ix in (rng.randint(0, len(ids), len(ids)) for _ in range(2000))])
         lo, hi = np.percentile(ds_, [2.5, 97.5])
         so_sanh[f"T5+{ten}"] = {"chenh": float(d0), "KTC95": [float(lo), float(hi)], "P_chenh_le_0": float(np.mean(ds_ <= 0))}
-        print(f"[BOOTSTRAP] {a.ten} - T5+{ten}: {d0:+.4f} KTC95% [{lo:+.4f}, {hi:+.4f}]", flush=True)
+        print(f"[BOOTSTRAP] {a.ten} - T5+{ten}: {d0:+.4f} CI95% [{lo:+.4f}, {hi:+.4f}]", flush=True)
 
 else:
     print(f"[BOOTSTRAP] baselines not found at {B}; comparison skipped", flush=True)
@@ -141,4 +142,4 @@ p = ck.replace(".pt", f"_{a.hau_to}_giai_ma_tt_results.json")
 json.dump(kq, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 pickle.dump({"giai_ma": chon, "pred_sum": pred, "ref_sum": ref_t, "article_id": ids},
             open(os.path.join(a.out_dir, "du_doan", f"{a.ten}_{a.hau_to}_giai_ma_tt.pkl"), "wb"))
-print(f"XONG -> {p}", flush=True)
+print(f"DONE -> {p}", flush=True)

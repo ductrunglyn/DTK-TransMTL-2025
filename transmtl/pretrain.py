@@ -1,17 +1,15 @@
-# pretrain.py — TU tien huan luyen TransMTL_v3 tren CHINH cac bai TRAIN (21/11/2026).
-#   Van la "train tu dau": khong dung mo hinh/kho ngu lieu ngoai, khong dung nhan (tom tat, tu khoa).
-#   Nhiem vu: sinh cau bi che (gap-sentence generation, kieu PEGASUS) qua encoder + MMoE + decoder
-#   tom tat (co che chep):
-#     * Cham moi cau bang ROUGE-1 F voi phan con lai cua bai (cau "chu chot").
-#     * Moi lan lay mau: chon 1–3 cau trong 5 cau diem cao nhat (ngau nhien), cau nam trong 480
-#       token BPE dau; thay moi cau bang 1 token che (<sep>) trong dau vao encoder (cat 512 token).
-#     * Dich = cac cau bi che noi lai theo thu tu trong bai (<sos> ... <eos>, <= 128 token), giong
-#       dang tom tat. Moi epoch chon lai cau che -> nhieu cap (dau vao, dich) tu cung mot bai.
-#   Val: cung nhiem vu tren 1 000 bai val (chi van ban, khong nhan) — chon checkpoint theo loss val.
-#   Ket qua: trong so dung de khoi tao huan luyen da nhiem (train.py --khoi-tao-tu).
-#   THEM 22/11: --ty-le-giu p: voi xac suat p, cau duoc chon GIU NGUYEN trong dau vao (khong che) -> dich nam
-#   san trong bai, day mo hinh CHEP cau chu chot (GSG thuan che het lam tom tat 'tu che' nhieu: novel 3-gram 0,86
-#   so voi vang 0,73). p = 0 (mac dinh) = nhu cu.
+# Stage 1: self-pretraining on the training articles only (no external model or corpus, no labels).
+#
+# Task: gap-sentence generation through the encoder, MMoE and the summary decoder with copying.
+#   * Every sentence is scored by ROUGE-1 F against the rest of the article.
+#   * At each draw, 1-3 of the 5 best sentences within the first 480 BPE tokens are replaced by one mask
+#     token (<sep>) in the encoder input (512 tokens).
+#   * The target is the masked sentences in article order (<sos> ... <eos>, at most 128 tokens). The choice
+#     is redrawn every epoch, so one article yields many (input, target) pairs.
+#   * --keep-ratio p leaves a selected sentence in the input with probability p, which teaches the model to
+#     copy key sentences; with p = 0 the pretrained model paraphrases too much.
+# The checkpoint is chosen by the same loss on 1,000 validation articles (text only) and is passed to
+# transmtl.train with --init-from.
 from . import paths
 import argparse
 import collections
@@ -100,7 +98,7 @@ def gop(batch):
     return pad_sequence(s, batch_first=True, padding_value=0), pad_sequence(t, batch_first=True, padding_value=0)
 
 
-# THEM 10/12/2026 (nguoi dung): BF16 tu dong + TF32 khi V3_BF16=1; mac dinh TAT.
+# Optional mixed precision: V3_BF16=1 enables BF16 autocast and TF32 (off by default)
 BF16 = os.environ.get("V3_BF16", "0") == "1"
 if BF16:
     torch.backends.cuda.matmul.allow_tf32 = True
@@ -108,7 +106,7 @@ if BF16:
 
 
 def main():
-    print(f"[tien_huan_luyen] V3_BF16 (BF16 tu dong + TF32) = {BF16}", flush=True)
+    print(f"[pretrain] V3_BF16 (BF16 autocast + TF32) = {BF16}", flush=True)
     ap = argparse.ArgumentParser()
     ap.add_argument("--split-dir", default=paths.SPLIT_DIR)
     ap.add_argument("--out", "--ra", dest="ra", metavar="OUT", default=os.path.join(paths.RUNS_DIR, "TienHL_GSG.pt"))
@@ -116,15 +114,15 @@ def main():
     ap.add_argument("--batch", type=int, default=24)
     ap.add_argument("--peak-lr", "--lr-dinh", dest="lr_dinh", metavar="PEAK_LR", type=float, default=5e-4)
     ap.add_argument("--warmup-steps", "--warmup-buoc", dest="warmup_buoc", metavar="WARMUP_STEPS", type=int, default=4000)
-    ap.add_argument("--n-train", type=int, default=None, help="chi de chay thu")
+    ap.add_argument("--n-train", type=int, default=None, help="quick test only")
     ap.add_argument("--n-val", type=int, default=1000)
-    ap.add_argument("--keep-ratio", "--ty-le-giu", dest="ty_le_giu", metavar="KEEP_RATIO", type=float, default=0.0, help="xac suat giu nguyen cau duoc chon trong dau vao")
-    ap.add_argument("--fixed-fasttext", "--sua-fasttext", dest="sua_fasttext", action="store_true", help="THEM 24/11: khoi tao nhung bang nhung_sua (token -> chu that)")
-    ap.add_argument("--token-gates", "--mmoe-token", dest="mmoe_token", action="store_true", help="THEM 24/11: cong MMoE theo tung token")
-    ap.add_argument("--no-mmoe", "--khong-mmoe", dest="khong_mmoe", action="store_true", help="THEM 25/11 (cat bo): khong MMoE")
-    ap.add_argument("--no-synonym", "--khong-syn", dest="khong_syn", action="store_true", help="THEM 25/11 (cat bo): khong dong bo vector dong nghia")
+    ap.add_argument("--keep-ratio", "--ty-le-giu", dest="ty_le_giu", metavar="KEEP_RATIO", type=float, default=0.0, help="probability of leaving a selected sentence in the input")
+    ap.add_argument("--fixed-fasttext", "--sua-fasttext", dest="sua_fasttext", action="store_true", help="initialise the embeddings with embeddings.py (tokens decoded to real text)")
+    ap.add_argument("--token-gates", "--mmoe-token", dest="mmoe_token", action="store_true", help="token-level MMoE gates")
+    ap.add_argument("--no-mmoe", "--khong-mmoe", dest="khong_mmoe", action="store_true", help="ablation: without MMoE")
+    ap.add_argument("--no-synonym", "--khong-syn", dest="khong_syn", action="store_true", help="ablation: without synonym synchronisation")
     a = ap.parse_args()
-    seed_everything(int(os.environ.get("V3_SEED", 42)))   # THEM 30/11: seed theo bien moi truong
+    seed_everything(int(os.environ.get("V3_SEED", 42)))
     dev = os.environ.get("V3_DEVICE", cfg.DEVICE)
     tok = ByteLevelBPETokenizer(os.path.join(paths.TOKENIZER_DIR, "vocab.json"), os.path.join(paths.TOKENIZER_DIR, "merges.txt"))
     w2i = tok.get_vocab(); i2w = [None] * (max(w2i.values()) + 1)
@@ -133,20 +131,20 @@ def main():
     t0 = time.time()
     ds_tr = GapSentence(os.path.join(a.split_dir, "train.csv"), tok, cfg.LEN_IN, cfg.LEN_OUT, n=a.n_train, giu=a.ty_le_giu)
     ds_va = GapSentence(os.path.join(a.split_dir, "val.csv"), tok, cfg.LEN_IN, cfg.LEN_OUT, n=a.n_val, co_dinh=True, giu=a.ty_le_giu)
-    print(f"[GSG] bai train {len(ds_tr)} | val {len(ds_va)} | ty le giu cau {a.ty_le_giu} | dung du lieu {time.time() - t0:.0f} s", flush=True)
+    print(f"[GSG] train articles {len(ds_tr)} | val {len(ds_va)} | keep ratio {a.ty_le_giu} | data prepared in {time.time() - t0:.0f} s", flush=True)
     s0, t0_ = ds_va[0]
-    print("[GSG] vi du dich:", tok.decode(t0_.tolist()[1:-1])[:200], flush=True)
+    print("[GSG] target example:", tok.decode(t0_.tolist()[1:-1])[:200], flush=True)
     dl_tr = DataLoader(ds_tr, batch_size=a.batch, shuffle=True, num_workers=4, collate_fn=gop, pin_memory=True)
     dl_va = DataLoader(ds_va, batch_size=a.batch, shuffle=False, num_workers=2, collate_fn=gop)
 
     _ft = paths.FASTTEXT_PATH
-    _dn = paths.SYNONYM_PATH   # THEM 12/12 (phan bien R3.10)
+    _dn = paths.SYNONYM_PATH
     if a.sua_fasttext:
         from . import embeddings as nhung_sua
         emb = nhung_sua.tao_ma_tran(w2i, _ft, cfg.D_MODEL, 0, not a.khong_syn, _dn)
     else:
         emb = load_fasttext_bin_embeddings(w2i, _ft, cfg.D_MODEL, 0, not a.khong_syn, _dn)
-    print(f"[NANG CAP 24/11] sua_fasttext={a.sua_fasttext} mmoe_token={a.mmoe_token} khong_mmoe={a.khong_mmoe} khong_syn={a.khong_syn}", flush=True)
+    print(f"[OPTIONS] sua_fasttext={a.sua_fasttext} mmoe_token={a.mmoe_token} khong_mmoe={a.khong_mmoe} khong_syn={a.khong_syn}", flush=True)
     model = TransformerMTL(num_layers=cfg.NUM_LAYER, d_model=cfg.D_MODEL, num_heads=cfg.NUM_HEADS, dff=cfg.DFF,
                            max_len_in=cfg.LEN_IN, max_len_out=cfg.LEN_OUT, dropout=cfg.DROPOUT, emb_matrix=emb,
                            word2idx=w2i, idx2word=i2w, num_key_labels=5, pad_idx=0,
@@ -165,7 +163,7 @@ def main():
         t1 = time.time(); model.train(); tl, nb = 0.0, 0
         for src, tgt in dl_tr:
             src, tgt = src.to(dev), tgt.to(dev)
-            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=BF16):   # THEM 10/12 (V3_BF16)
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=BF16):
               out = model(inp=src, tar=tgt, task="sum", training=True)
               loss = CQK.nll_lam_muot(out["summary_log_probs"][:, :-1, :], tgt[:, 1:], 0, -100, 0.1)
             opt.zero_grad(); loss.backward()
@@ -175,7 +173,7 @@ def main():
         with torch.no_grad():
             for src, tgt in dl_va:
                 src, tgt = src.to(dev), tgt.to(dev)
-                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=BF16):   # THEM 10/12 (V3_BF16)
+                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=BF16):
                   out = model(inp=src, tar=tgt, task="sum", training=False)
                 vl += float(CQK.nll_lam_muot(out["summary_log_probs"][:, :-1, :], tgt[:, 1:], 0, -100, 0.0)) * src.size(0)
                 nv += src.size(0)
@@ -185,8 +183,8 @@ def main():
             tot = vl
             torch.save(model.state_dict(), a.ra)
         print(f"[GSG] epoch {ep}/{a.epochs} | train {tl / max(nb, 1):.4f} | val NLL {vl:.4f}"
-              f"{' (luu)' if luu else ''} | lr {opt.param_groups[0]['lr']:.2e} | {time.time() - t1:.0f} s", flush=True)
-    print(f"[GSG] XONG: val NLL tot nhat {tot:.4f} -> {a.ra}", flush=True)
+              f"{' (saved)' if luu else ''} | lr {opt.param_groups[0]['lr']:.2e} | {time.time() - t1:.0f} s", flush=True)
+    print(f"[GSG] DONE: best val NLL {tot:.4f} -> {a.ra}", flush=True)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,11 @@
-"""R1.10 — do DO TRE TransMTL v4 dung giao thuc: lam nong 10 lan (khong tinh), torch.cuda.synchronize o ranh gioi do,
-sinh TU HOI QUY den <eos> (tom tat beam 4, chan 3-gram, min 24; tu khoa beam 8 + bo phieu), tinh ca giai ma ra van ban.
-(a) batch 1 tren 500 bai test ngau nhien (seed 0): trung vi / p95 / TB moi bai; (b) batch 32 tren toan bo test: s/bai.
-Ghi dinh VRAM (max_memory_allocated) tung che do + thoi gian tach BPE tren CPU (rieng). Chi chay khi GPU trong.
-Ra Results_Score/phan_bien/DO_TRE_<TEN>.json"""
+"""R1.10 - latency of TransMTL: 10 warm-up runs (not timed), torch.cuda.synchronize around every measurement,
+autoregressive generation until <eos> (summaries: beam 4, trigram blocking, at least 24 tokens; keyphrases:
+beam 8 + phrase voting), detokenisation included.
+(a) batch 1 on 500 random test articles (seed 0): median / p95 / mean per article; (b) batch 32 on the whole test
+set: seconds per article. Also records the peak VRAM (max_memory_allocated) of each mode and, separately, the BPE
+tokenisation time on the CPU. Run it on an idle GPU.
+Output: Results_Score/phan_bien/DO_TRE_<NAME>.json
+"""
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..")))  # repo root
 from transmtl import paths
 import json, os, pickle, sys, time, numpy as np, torch
@@ -38,23 +41,23 @@ kq = {"mo_hinh": TEN, "gpu": torch.cuda.get_device_name(0), "khac_tren_gpu": os.
 # (a) batch 1
 idx = np.random.RandomState(0).choice(len(ds_te), 500, replace=False).tolist()
 dl1 = DataLoader(Subset(test_loader.dataset, idx), batch_size=1, shuffle=False, collate_fn=test_loader.collate_fn)
-it = iter(dl1); [mot_lo(next(it)[0].cuda()) for _ in range(10)]          # lam nong
+it = iter(dl1); [mot_lo(next(it)[0].cuda()) for _ in range(10)]  # warm-up
 torch.cuda.reset_peak_memory_stats(); ts = []
 for b in dl1:
     s = b[0].cuda(); torch.cuda.synchronize(); t = time.perf_counter(); mot_lo(s); torch.cuda.synchronize(); ts.append(time.perf_counter() - t)
 ts = np.array(ts); kq["batch1"] = {"so_bai": len(ts), "trung_vi_s": float(np.median(ts)), "p95_s": float(np.percentile(ts, 95)), "TB_s": float(ts.mean()),
                                    "dinh_VRAM_GiB": torch.cuda.max_memory_allocated() / 2**30}
-# (b) batch 32 toan bo test
+# (b) batch 32, whole test set
 torch.cuda.reset_peak_memory_stats(); tl = []; n = 0
 for b in test_loader:
     s = b[0].cuda(); torch.cuda.synchronize(); t = time.perf_counter(); mot_lo(s); torch.cuda.synchronize(); tl.append(time.perf_counter() - t); n += s.size(0)
 kq["batch32"] = {"so_bai": n, "s_moi_bai": float(sum(tl) / n), "trung_vi_lo_s": float(np.median(tl)), "p95_lo_s": float(np.percentile(tl, 95)),
                  "dinh_VRAM_GiB": torch.cuda.max_memory_allocated() / 2**30}
-# tach BPE tren CPU (khong nam trong hai so tren)
+# BPE tokenisation on the CPU (not included in the two figures above)
 import pandas as pd
 txt = pd.read_csv(paths.SPLIT_DIR + "/test.csv").content.astype(str).tolist()[:500]
 t = time.perf_counter(); [tok.encode(x) for x in txt]; kq["tach_BPE_CPU_s_moi_bai"] = (time.perf_counter() - t) / 500
-kq["khac_tren_gpu_cuoi"] = os.popen("nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader").read().strip()  # THEM 11/12: ghi ca luc cuoi de biet co job khac chen vao khong
+kq["khac_tren_gpu_cuoi"] = os.popen("nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader").read().strip()  # recorded again at the end, to detect other GPU jobs
 kq["do_dai_dau_vao_toi_da"] = cfg.LEN_IN; kq["tham_so"] = sum(p.numel() for p in model.parameters())
 os.makedirs("Results_Score/phan_bien", exist_ok=True)
 json.dump(kq, open(f"Results_Score/phan_bien/DO_TRE_{TEN}.json", "w"), ensure_ascii=False, indent=1); print(json.dumps(kq, ensure_ascii=False, indent=1))

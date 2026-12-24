@@ -2,7 +2,7 @@
 
 Uses the same presence rule as the scorer (transmtl.evaluation._cum_co_trong_bai): a gold phrase is present
 if its syllable tokens (NFC, lower case, "_" -> space, punctuation removed; transmtl.evaluation.tach_tu_xet_co_mat)
-occur contiguously in the article tokenised the same way (fixed 17/12/2026; before: whitespace split).
+occur contiguously in the article tokenised the same way.
 Shows that the absent rate (Table 2) is a property of the corpus, not of the test split.
 Output: Results_Score/phan_bien/TY_LE_VANG_MAT_THEO_TAP.json
 Run from the repo root: python experiments/revision/absent_rate_by_split.py
@@ -20,7 +20,7 @@ for s in ["train", "val", "test"]:
     d = pd.read_csv(f"{paths.SPLIT_DIR}/{s}.csv")
     co = vang = 0
     for c, k in zip(d.content, d.cleaned_keywords):
-        tu = tach_tu_xet_co_mat(c if isinstance(c, str) else "")  # 17/12
+        tu = tach_tu_xet_co_mat(c if isinstance(c, str) else "")
         gs = {normalize_phrase(x) for x in parse_keywords_field(k) if str(x).strip()}
         a = sum(not _cum_co_trong_bai(g, tu) for g in gs)
         co += len(gs) - a; vang += a

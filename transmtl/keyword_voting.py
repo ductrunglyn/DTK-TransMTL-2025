@@ -1,12 +1,11 @@
-# keyword_voting.py — giai ma TU KHOA bang BO PHIEU CUM tren cac gia thuyet beam (21/11/2026).
-#   Van la sinh/trich xuat tu khoa tu chinh mo hinh (khong kNN, khong du bao the).
-#   Ly do: sinh_beam chi lay gia thuyet tot nhat (~3,7 cum/bai, vang 4,2; P > R), con sinh_beam_hop
-#   lay hop moi gia thuyet (~6 cum/bai, P tut). Bo phieu = muc giua: diem cua cum c =
-#       sum_h w_h * [c thuoc gia thuyet h]   (w_h: deu | softmax(diem chuan hoa / T) | softmax(tong log-prob / T))
-#   giu cum co diem >= tau (tuy chon: luon giu cum cua gia thuyet dau).
-#   Chon (K, cach trong so, T, tau, giu_dau) theo Key-F1 micro tren TOAN BO val; TEST chay mot lan.
-#   Gia thuyet beam duoc luu (du_doan/<ten>_beamtk_K<K>_<val|test>.pkl) de khong phai giai ma lai.
-#   Tom tat: giu ban da chon tren val (…_giai_ma_tt neu co, khong thi ban cham_sinh) -> Combined + bootstrap.
+# Stage 4: keyphrase decoding by voting over beam hypotheses.
+#
+# The score of a phrase c is sum_h w_h * [c in hypothesis h], where w_h is uniform, softmax(normalised
+# score / T) or softmax(total log-probability / T). Phrases with a score >= tau are kept, optionally
+# together with all phrases of the top hypothesis. K, the weighting, T, tau and giu_dau are chosen by
+# micro F1 on the whole validation set; the test set is scored once.
+# Beam hypotheses are cached in du_doan/<name>_beamtk_K<K>_<val|test>.pkl. Summaries are those chosen in
+# stage 3 when available.
 from . import paths
 import argparse
 import ast
@@ -64,7 +63,7 @@ def gia_thuyet(tap, K):
             hs.append([(d, t, ST.tach_cum(ids, tok, sep_tk, eos, pad, sos)) for d, t, ids in ung])
     kq = {"hs": hs, "src": src}
     pickle.dump(kq, open(p, "wb"))
-    print(f"[GIAI MA] {tap} K={K}: {len(hs)} bai, {time.time() - t1:.0f} s -> {p}", flush=True)
+    print(f"[DECODE] {tap} K={K}: {len(hs)} articles, {time.time() - t1:.0f} s -> {p}", flush=True)
     return kq
 
 
@@ -111,7 +110,7 @@ for K in beams:
     f_dau = f1_nhanh([h[0][2] if h else [] for h in gv["hs"]], gold["val"])
     bang.append({"K": K, "cach": "dau", "T": None, "tau": None, "giu_dau": True, "F1": f_dau,
                  "cum_moi_bai": float(np.mean([len(h[0][2]) if h else 0 for h in gv["hs"]]))})
-    print(f"[VAL] K={K} chi gia thuyet dau: F1 {f_dau:.4f}", flush=True)
+    print(f"[VAL] K={K} top hypothesis only: F1 {f_dau:.4f}", flush=True)
     for cach, Ts in LUOI_T.items():
         for T in Ts:
             for giu in (False, True):
@@ -120,12 +119,12 @@ for K in beams:
                     bang.append({"K": K, "cach": cach, "T": T, "tau": tau, "giu_dau": giu,
                                  "F1": f1_nhanh(pr, gold["val"]), "cum_moi_bai": float(np.mean([len(x) for x in pr]))})
             tot = max((b for b in bang if b["K"] == K and b["cach"] == cach and b["T"] == T), key=lambda b: b["F1"])
-            print(f"[VAL] K={K} {cach:4s} T={T}: tot nhat tau={tot['tau']} giu_dau={tot['giu_dau']} "
-                  f"F1 {tot['F1']:.4f} | {tot['cum_moi_bai']:.2f} cum/bai", flush=True)
+            print(f"[VAL] K={K} {cach:4s} T={T}: best tau={tot['tau']} keep_top={tot['giu_dau']} "
+                  f"F1 {tot['F1']:.4f} | {tot['cum_moi_bai']:.2f} phrases/article", flush=True)
 chon = max(bang, key=lambda b: b["F1"])
-print(f"[VAL] CHON: {chon}", flush=True)
+print(f"[VAL] SELECTED: {chon}", flush=True)
 
-# ---- TEST: mot lan ----
+# ---- TEST: scored once ----
 gt = gia_thuyet("test", chon["K"])
 if chon["cach"] == "dau":
     pred = [h[0][2] if h else [] for h in gt["hs"]]
@@ -140,7 +139,7 @@ assert abs(f1 - f1_nhanh(pred, gold["test"])) < 1e-9
 pred_dau = [h[0][2] if h else [] for h in gt["hs"]]
 f1_dau = f1_nhanh(pred_dau, gold["test"])
 
-# ---- tom tat da chon tren val + Combined ----
+# ---- summaries chosen on validation, Combined score ----
 ids = list(ds_te.article_ids)
 p_tt = os.path.join(dd_dir, f"{a.ten}_{a.hau_to}_giai_ma_tt.pkl")
 if os.path.exists(p_tt):
@@ -154,12 +153,11 @@ else:
 sc = tao_rouge_scorer(["rougeL"])
 rl_bai = np.array([sc.score(rf, p)["rougeL"].fmeasure for rf, p in zip(ref_sum, pred_sum)])
 comb = (rl_bai.mean() + f1) / 2
-print(f"[TEST] tu khoa bo phieu: F1 {f1:.4f} P {r['micro']['Precision']:.4f} R {r['micro']['Recall']:.4f} "
+print(f"[TEST] voted keyphrases: F1 {f1:.4f} P {r['micro']['Precision']:.4f} R {r['micro']['Recall']:.4f} "
       f"(present {r['present']['F1-score']:.4f} absent {r['absent']['F1-score']:.4f}) | NFC {r['F1_cham_NFC']:.4f} | "
-      f"{r['cum_moi_bai']:.2f} cum/bai | gia thuyet dau K={chon['K']}: F1 {f1_dau:.4f}", flush=True)
+      f"{r['cum_moi_bai']:.2f} phrases/article | top hypothesis K={chon['K']}: F1 {f1_dau:.4f}", flush=True)
 print(f"[TEST] R-L ({nguon_tt}) {rl_bai.mean():.4f} | Combined {comb:.4f}", flush=True)
 
-# ---- bootstrap ghep cap theo bai so voi pipeline single-task ----
 B = paths.BASELINES_DIR + "/ket_qua/"
 k_ta = np.array([dem(p, g) for p, g in zip(pred, gold["test"])])
 
@@ -170,7 +168,7 @@ def comb_idx(rl, k, ix):
 
 
 so_sanh = {}
-if os.path.isdir(B):   # optional: paired bootstrap against the single-task baselines (TRANSMTL_BASELINES_DIR)
+if os.path.isdir(B):  # optional: paired bootstrap over articles against the single-task baselines (TRANSMTL_BASELINES_DIR)
     tt = {t: (lambda m: np.array([m[i] for i in ids]))({x["id"]: float(x["rl"]) for x in
                                                          pickle.load(open(B + f"tom_tat_{t}/du_doan.pkl", "rb"))})
           for t in ("T5-small", "TextRank", "LexRank")}
@@ -189,7 +187,7 @@ if os.path.isdir(B):   # optional: paired bootstrap against the single-task base
         lo, hi = np.percentile(ds_, [2.5, 97.5])
         so_sanh[f"{t_tt}+{t_tk}"] = {"Combined_pipeline": float(comb_idx(tt[t_tt], tk[t_tk], full)), "chenh": float(d0),
                                      "KTC95": [float(lo), float(hi)]}
-        print(f"[BOOTSTRAP] {a.ten} - {t_tt}+{t_tk}: {d0:+.4f} KTC95% [{lo:+.4f}, {hi:+.4f}]", flush=True)
+        print(f"[BOOTSTRAP] {a.ten} - {t_tt}+{t_tk}: {d0:+.4f} CI95% [{lo:+.4f}, {hi:+.4f}]", flush=True)
 
 else:
     print(f"[BOOTSTRAP] baselines not found at {B}; comparison skipped", flush=True)
@@ -203,4 +201,4 @@ p = ck.replace(".pt", f"_{a.hau_to}_bau_cum_results.json")
 json.dump(kq, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 pickle.dump({"article_id": ids, "pred_kws": pred, "gold_kws": gold["test"], "chon": chon},
             open(os.path.join(dd_dir, f"{a.ten}_{a.hau_to}_bau_cum.pkl"), "wb"))
-print(f"XONG -> {p}", flush=True)
+print(f"DONE -> {p}", flush=True)

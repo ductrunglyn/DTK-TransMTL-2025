@@ -1,18 +1,14 @@
-# utils.py
 import os
 import torch
 import torch.nn as nn
 
-# ------------------------------------------------------------------ #
-#  Loss / Utility Functions                                           #
-# ------------------------------------------------------------------ #
+# Losses and small helpers
 
 def compute_summary_loss_from_logits(logits, targets, pad_idx, ignore_index, label_smoothing):
-    """
-    CrossEntropy loss cho summary task (raw logits, không có copy mechanism).
+    """Cross-entropy of the summary task (raw logits, no copy mechanism).
     logits:  (B, T_pred, V)
-    targets: (B, T_target) — đã align bởi caller (không có SOS ở đầu).
-    Trả về: scalar tensor (mean per non-ignored token).
+    targets: (B, T_target), already aligned by the caller (no SOS at the start).
+    Returns a scalar tensor (mean over the non-ignored tokens).
     """
     device = logits.device
     B, T_pred, V = logits.size()
@@ -40,14 +36,11 @@ def compute_summary_loss_from_logits(logits, targets, pad_idx, ignore_index, lab
 
 
 def compute_summary_loss_from_logprobs(log_probs, targets, pad_idx, ignore_index):
-    """
-    NLLLoss cho summary task khi dùng copy mechanism.
-    log_probs: (B, T_pred, V) — đã là log(final_distribution), KHÔNG phải raw logits.
-    targets:   (B, T_target) — đã align bởi caller.
-    Trả về: scalar tensor (mean per non-ignored token).
-
-    Lưu ý: KHÔNG có label_smoothing vì log_probs đã là phân phối kết hợp;
-    áp smoothing lên log_probs sẽ sai về mặt toán học.
+    """NLLLoss of the summary task with the copy mechanism.
+    log_probs: (B, T_pred, V), log of the final distribution (not raw logits).
+    targets:   (B, T_target), already aligned by the caller.
+    Returns a scalar tensor (mean over the non-ignored tokens). Label smoothing for this distribution is in
+    regularization.py.
     """
     device = log_probs.device
     B, T_pred, V = log_probs.size()
@@ -73,9 +66,8 @@ def compute_summary_loss_from_logprobs(log_probs, targets, pad_idx, ignore_index
 
 
 def compute_key_loss_from_raw(key_raw, device):
-    """
-    Normalize key-task loss. Accepts None, float, hoặc tensor (scalar / vector).
-    Trả về tensor >= 0 on device.
+    """Normalise the keyphrase loss. Accepts None, a float or a tensor (scalar or vector).
+    Returns a tensor >= 0 on the device.
     """
     if key_raw is None:
         return torch.tensor(0.0, device=device)
@@ -95,10 +87,8 @@ def compute_key_loss_from_raw(key_raw, device):
 
 
 def compute_entropy_regularizer(gate_probs, entropy_lambda, max_ent_contrib=0.5):
-    """
-    Entropy regularization từ gate_probs (list of tensors per task).
-    Trả về value (scalar) để trừ khỏi total loss.
-    Nếu gate_probs is None hoặc entropy_lambda <= 0 → 0.0.
+    """Entropy regularisation from gate_probs (list of tensors, one per task).
+    Returns a scalar to be subtracted from the total loss; 0.0 if gate_probs is None or entropy_lambda <= 0.
     """
     if gate_probs is None or entropy_lambda <= 0.0:
         return 0.0
@@ -117,9 +107,8 @@ def compute_entropy_regularizer(gate_probs, entropy_lambda, max_ent_contrib=0.5)
 
 
 def combine_task_losses(loss_sum, key_nll_tensor, weight_logits, temp=1.0):
-    """
-    Combine hai losses dùng softmax weights từ weight_logits.
-    Trả về (combined_loss, (w_sum, w_key), weights_tensor).
+    """Combine the two losses with softmax weights computed from weight_logits.
+    Returns (combined_loss, (w_sum, w_key), weights_tensor).
     """
     weights = torch.softmax(weight_logits / float(temp), dim=0)
     w_sum   = weights[0]
@@ -129,7 +118,7 @@ def combine_task_losses(loss_sum, key_nll_tensor, weight_logits, temp=1.0):
 
 
 def ensure_decoder_sos(tgt_sum, model, device):
-    """Đảm bảo tgt_sum có SOS (cls_idx) ở đầu. Trả về tensor on device."""
+    """Make sure that tgt_sum starts with SOS (cls_idx). Returns a tensor on the device."""
     if not hasattr(model, "cls_idx") or model.cls_idx is None:
         return tgt_sum.to(device)
     tgt_sum = tgt_sum.to(device)
@@ -143,7 +132,7 @@ def ensure_decoder_sos(tgt_sum, model, device):
 
 
 def subword_labels_to_word_labels_fallback(sub_labels, token_map, n_words):
-    """Fallback mapper: ưu tiên label theo priority dict."""
+    """Fallback mapper: choose the label by the priority dict."""
     word_labels = [0] * n_words
     priority    = {4: 5, 1: 4, 3: 3, 2: 2, 0: 1}
     for sw_idx, sw_label in enumerate(sub_labels):
@@ -159,7 +148,7 @@ def subword_labels_to_word_labels_fallback(sub_labels, token_map, n_words):
 
 
 def load_checkpoint_state(path_weight: str, device: torch.device) -> dict:
-    """Load checkpoint và strip 'module.' prefix nếu có (DataParallel)."""
+    """Load a checkpoint and strip the 'module.' prefix (DataParallel) if present."""
     if not os.path.exists(path_weight):
         raise FileNotFoundError(f"Checkpoint not found: {path_weight}")
     state     = torch.load(path_weight, map_location=device)

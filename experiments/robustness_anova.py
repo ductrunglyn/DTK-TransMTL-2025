@@ -1,11 +1,11 @@
-# robustness_anova.py — Bang 12–14 cua ban thao (muc 4.5, 5.4) cho v4 (05/12/2026).
-#   Bang 12: R-L, F1, Combined cua 7 cau hinh x 3 seed (41, 42, 43).
-#   Bang 13: RM-ANOVA trong tung nhom (3 muc: goc / tang / giam; seed = doi tuong lap), DF (2, 4).
-#   Bang 14: diem do ben tong hop = TB Combined(tang, giam) / Combined(goc), theo nhom x seed;
-#            RM-ANOVA theo nhom (khoi = seed), DF (2, 4).
-#   eta^2 = eta^2 tung phan = SS_dieu_kien / (SS_dieu_kien + SS_sai_so) (cach thuong bao kem RM-ANOVA).
-#   Kiem tra cheo bang statsmodels AnovaRM neu co. Chi dung seed co DU ca 3 muc trong nhom (in canh bao neu thieu).
-#   Ra: Results_Score/data_fkd/DO_BEN_V4.json
+# Robustness tables, from the result files of 7 configurations x 3 seeds (41, 42, 43).
+#   * R-L, F1 and Combined of every configuration;
+#   * RM-ANOVA within each group (3 levels: base / increased / decreased; seed = repeated subject), df (2, 4);
+#   * robustness score = mean Combined(increased, decreased) / Combined(base) per group and seed, and an
+#     RM-ANOVA across groups (block = seed), df (2, 4).
+# Effect size: partial eta^2 = SS_condition / (SS_condition + SS_error). Results are cross-checked with
+# statsmodels AnovaRM when it is installed. Only seeds with all three levels of a group are used.
+# Output: Results_Score/data_fkd/DO_BEN_V4.json
 import json, os, sys
 import numpy as np
 from scipy import stats
@@ -33,7 +33,7 @@ def diem(b, s):
 
 
 def rm_anova(Y):
-    """Y: mang (n_doi_tuong, k_dieu_kien). Tra F, df1, df2, p, eta2 tung phan."""
+    """Y: array (n_subjects, k_conditions). Returns F, df1, df2, p, partial eta2."""
     n, k = Y.shape
     tb = Y.mean()
     ss_dk = n * ((Y.mean(0) - tb) ** 2).sum()
@@ -60,13 +60,13 @@ def kiem_cheo(Y, ten_dk):
 bang12 = {s: {b: diem(b, s) for b in ["goc"] + [x for v in NHOM.values() for x in v]} for s in SEEDS}
 thieu = [(b, s) for s in SEEDS for b, v in bang12[s].items() if v is None]
 if thieu:
-    print("CANH BAO — chua co:", ", ".join(f"{b}_S{s}" for b, s in thieu))
+    print("WARNING - missing:", ", ".join(f"{b}_S{s}" for b, s in thieu))
 
 bang13, do_ben = {}, {}
 for g, (len_, xuong) in NHOM.items():
     ss = [s for s in SEEDS if all(bang12[s][b] for b in ("goc", len_, xuong))]
     if len(ss) < 2:
-        print(f"[{g}] chua du seed ({ss})"); continue
+        print(f"[{g}] not enough seeds ({ss})"); continue
     Y = np.array([[bang12[s][b]["Combined"] for b in ("goc", len_, xuong)] for s in ss])
     bang13[g] = rm_anova(Y) | {"seed": ss, "kiem_cheo_statsmodels": kiem_cheo(Y, ["goc", "tang", "giam"]),
                                "TB_Combined": dict(zip(("goc", len_, xuong), Y.mean(0).round(4).tolist()))}
@@ -83,15 +83,15 @@ kq = {"bang12": {str(s): v for s, v in bang12.items()}, "bang13": bang13,
       "thieu": [f"{b}_S{s}" for b, s in thieu]}
 json.dump(kq, open(R + "DO_BEN_V4.json", "w"), ensure_ascii=False, indent=2)
 
-print("\nBang 13 (RM-ANOVA trong nhom, Combined):")
+print("\nRM-ANOVA within groups (Combined):")
 for g, r in bang13.items():
     kc = r["kiem_cheo_statsmodels"]
     print(f"  {g:15s} seed {r['seed']}  F({r['df'][0]},{r['df'][1]}) = {r['F']:.2f}  p = {r['p']:.4f}  eta2 = {r['eta2_tung_phan']:.2f}"
-          f"  TB {r['TB_Combined']}" + (f"  [statsmodels F {kc['F']:.2f} p {kc['p']:.4f}]" if kc else ""))
-print("\nDiem do ben (TB tang/giam / goc):")
+          f"  mean {r['TB_Combined']}" + (f"  [statsmodels F {kc['F']:.2f} p {kc['p']:.4f}]" if kc else ""))
+print("\nRobustness score (mean of increased and decreased / base):")
 for g, d in do_ben.items():
     print(f"  {g:15s} " + "  ".join(f"S{s} {v:.4f}" for s, v in d.items()))
 if bang14:
-    print(f"\nBang 14: F({bang14['df'][0]},{bang14['df'][1]}) = {bang14['F']:.2f}  p = {bang14['p']:.4f}  eta2 = {bang14['eta2_tung_phan']:.2f}  seed {bang14['seed']}")
+    print(f"\nRM-ANOVA across groups: F({bang14['df'][0]},{bang14['df'][1]}) = {bang14['F']:.2f}  p = {bang14['p']:.4f}  eta2 = {bang14['eta2_tung_phan']:.2f}  seed {bang14['seed']}")
 else:
-    print("\nBang 14: chua du seed")
+    print("\nRM-ANOVA across groups: not enough seeds")

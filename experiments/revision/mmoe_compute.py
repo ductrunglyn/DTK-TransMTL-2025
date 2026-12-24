@@ -45,7 +45,7 @@ def dem_tham_so(run, tien_to):
 
 kq = {"MACs_moi_token": mac, "cau_hinh": {"d": d, "so_chuyen_gia": E, "an_chuyen_gia": H, "an_cong": G, "an_ffn": H_FFN}}
 kq["tham_so"] = {}
-for run, ten in (("SinhTK_CQK_GSG2_FTMT", "TransMTL (MMoE)"), ("V4PB_FFNChiaSe_S42", "FFN chia se")):
+for run, ten in (("SinhTK_CQK_GSG2_FTMT", "TransMTL (MMoE)"), ("V4PB_FFNChiaSe_S42", "shared FFN")):
     phan, tong = dem_tham_so(run, "mmoe.")
     kq["tham_so"][ten] = {"tang_mmoe_hoac_ffn": phan, "toan_state_dict_gom_buffer_ma_hoa_vi_tri": tong}
 _os.makedirs("Results_Score/phan_bien", exist_ok=True)

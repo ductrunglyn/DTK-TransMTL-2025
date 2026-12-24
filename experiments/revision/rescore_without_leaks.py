@@ -1,4 +1,4 @@
-"""R1.6 — Cham lai v4 + baseline tren test sau khi bo bai gan trung voi train (cos >= nguong)."""
+"""R1.6 - re-score TransMTL and the baselines after removing test articles similar to train (cosine >= threshold)."""
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..")))  # repo root
 from transmtl import paths
 import ast, json, pickle, sys
@@ -6,7 +6,7 @@ import numpy as np, pandas as pd
 from transmtl.evaluation import normalize_phrase, tao_rouge_scorer
 R = "Results_Score/data_fkd/"; B = paths.BASELINES_DIR + "/ket_qua/"
 cap = pd.read_csv("Results_Score/phan_bien/RO_RI_cap_gan_trung.csv")
-# tinh lai cos cua TUNG bai test toi train (file cap chi giu >= 0.7) -> dung truc tiep nguong 0.7/0.8/0.9
+# Cosine of every test article to train, recomputed because the list of pairs only keeps values >= 0.7
 tt = pickle.load(open(R + "du_doan/SinhTK_CQK_GSG2_FTMT_test_fkd_giai_ma_tt.pkl", "rb"))
 tk = pickle.load(open(R + "du_doan/SinhTK_CQK_GSG2_FTMT_test_fkd_bau_cum.pkl", "rb"))
 ids = tt["article_id"]; gold = tk["gold_kws"]

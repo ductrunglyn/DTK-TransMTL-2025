@@ -1,16 +1,12 @@
-# keyword_targets.py — dich muc tieu / tach cum cho nhanh SINH tu khoa cua TransMTL_v3 (20/11/2026).
-# Chi dung khi bat co --sinh-tu-khoa; mac dinh cu (CRF trich xuat) khong doi.
+# Targets of the keyphrase decoder and conversion of generated ids back to phrases.
 #
-# Muc tieu (One2Seq, kieu catSeq): <sos> cum_1 <sep> cum_2 <sep> ... cum_n <eos>
-#   * Cum CO trong bai xep truoc theo vi tri xuat hien dau tien, viet dung NGUYEN VAN trong bai
-#     (giu chu hoa nhu bai: "Donald Trump") de co che chep lay duoc token cua bai.
-#   * Cum KHONG co trong bai xep sau, giu thu tu goc trong cleaned_keywords.
-#   * Moi cum ma hoa voi khoang trang dau (" cum") de token BPE khop token giua cau trong bai.
-#   * Thuoc do (normalize_phrase) khong phan biet hoa thuong nen viet theo bai khong doi diem.
-#   * Cum vang giu NGUYEN chuoi goc (khong chuan hoa NFC): ~7 % cum vang (gan het la "Tin nóng")
-#     o dang Unicode to hop NFD va normalize_phrase KHONG chuan hoa Unicode -> neu dich la NFC thi
-#     mo hinh sinh dung chu van bi cham la sai. Chi dung NFC de DO cum co trong bai hay khong; cum
-#     NFD giu nguyen chuoi vang ke ca khi co trong bai.
+# Target sequence (One2Seq): <sos> phrase_1 <sep> phrase_2 <sep> ... phrase_n <eos>
+#   * Phrases present in the article come first, by position of first occurrence, written exactly as in the
+#     article (including case), so that the copy mechanism can copy them.
+#   * Absent phrases follow in the original order of cleaned_keywords.
+#   * Every phrase is encoded with a leading space, so its BPE tokens match those inside a sentence.
+#   * Gold phrases keep their original Unicode form. About 7 % are in decomposed form (NFD) and the
+#     metric (normalize_phrase) does not normalise Unicode; NFC is used only to locate phrases.
 import re
 
 from .preprocessing import normalize_text
@@ -28,7 +24,7 @@ def _goc(s):
 
 
 def _vi_tri_dau(txt_thuong, cum_thuong):
-    """Vi tri ky tu dau tien cum xuat hien tron ven (bien am tiet) trong bai; -1 neu khong co."""
+    """Character position of the first full occurrence (syllable boundaries) of the phrase; -1 if absent."""
     n = len(txt_thuong)
     i = txt_thuong.find(cum_thuong)
     while i >= 0:
@@ -40,19 +36,19 @@ def _vi_tri_dau(txt_thuong, cum_thuong):
 
 
 def sap_xep_cum(txt, cum_vang):
-    """Tra ve danh sach cum (chuoi) theo thu tu muc tieu + so cum co trong bai."""
+    """Return the phrases in target order and the number of phrases present in the article."""
     txt = _chuan(txt)
     txt_thuong = txt.lower()
     cung_do_dai = len(txt_thuong) == len(txt)
     co, vang, thay = [], [], set()
     for k, c0 in enumerate(cum_vang):
-        c = _goc(c0)                     # chuoi vang goc (giu dang Unicode)
+        c = _goc(c0)  # original gold string (Unicode form kept)
         if not c:
             continue
-        if c.lower() in thay:            # bo trung theo dung khoa cua thuoc do
+        if c.lower() in thay:  # remove duplicates with the key used by the metric
             continue
         thay.add(c.lower())
-        kh = _chuan(c).lower()           # NFC chi de do vi tri trong bai (bai da NFC)
+        kh = _chuan(c).lower()  # NFC only to find the position in the article
         p = _vi_tri_dau(txt_thuong, kh)
         if p >= 0:
             mat = txt[p:p + len(kh)] if (cung_do_dai and _chuan(c) == c) else c
@@ -64,14 +60,14 @@ def sap_xep_cum(txt, cum_vang):
 
 
 def tao_muc_tieu(tokenizer, txt, cum_vang, sos, sep, eos, max_len):
-    """ids: <sos> c1 <sep> c2 ... <eos>, cat theo CUM NGUYEN (khong cat giua cum), dai <= max_len."""
+    """ids: <sos> c1 <sep> c2 ... <eos>, truncated at phrase boundaries to at most max_len."""
     cum, _ = sap_xep_cum(txt, cum_vang)
     ids = [sos]
     for c in cum:
         t = tokenizer.encode(" " + c).ids
         if not t:
             continue
-        can = len(t) + (1 if len(ids) > 1 else 0) + 1   # (+<sep> neu khong phai cum dau) + cho <eos>
+        can = len(t) + (1 if len(ids) > 1 else 0) + 1  # + <sep> (except for the first phrase) + room for <eos>
         if len(ids) + can > max_len:
             break
         if len(ids) > 1:
@@ -82,8 +78,9 @@ def tao_muc_tieu(tokenizer, txt, cum_vang, sos, sep, eos, max_len):
 
 
 def tach_cum(ids, tokenizer, sep, eos, pad=0, sos=None):
-    """ids sinh ra (khong co <sos>) -> danh sach cum (bo trung). Chi bo khoang trang hai dau:
-    dich da la chuoi vang/nguyen van bai nen khong cat dau cau ("Joker (Nhân vật điện ảnh)")."""
+    """Generated ids (without <sos>) -> list of unique phrases. Only outer spaces are removed, because
+    punctuation can belong to a phrase, as in "Joker (Nhân vật điện ảnh)".
+    """
     ids = [int(x) for x in ids]
     if eos in ids:
         ids = ids[:ids.index(eos)]

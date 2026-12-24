@@ -1,9 +1,11 @@
-"""Muc 5 (11/12/2026): cham lai DU DOAN DA LUU cua moi he tren 3 seed (41, 42, 43) va tinh
-  - R-1/R-2/R-L (tach am tiet), P/R/F1 micro, F1 cum co trong bai / vang mat, so cum/bai: TB +- SD qua seed;
-  - hieu so TransMTL(seed s) - he(seed s) cho R-L, F1, Combined: bootstrap ghep cap theo bai (2 000 lan, RandomState(42),
-    giong pretrained_mtl_vs_single.py / compare_ablations.py) o TUNG seed -> TB +- SD cua hieu qua seed + so seed co y nghia (KTC khong chua 0).
-He tat dinh (TextRank, LexRank, Qwen3-8B tham lam) dung mot dau ra cho ca 3 seed.
-Khong chay mo hinh, chi doc *.pkl. Ra Results_Score/phan_bien/BANG_3SEED_MUC5.json"""
+"""Re-score the saved predictions of every system on three seeds (41, 42, 43):
+  - ROUGE-1/2/L (syllable tokens), micro P/R/F1, F1 of present / absent keyphrases, phrases per article: mean +- SD
+    over the seeds;
+  - TransMTL(seed s) - system(seed s) for R-L, F1 and Combined: paired bootstrap over articles (2,000 resamples,
+    RandomState(42)) for every seed -> mean +- SD of the difference and number of seeds whose CI excludes 0.
+Deterministic systems (TextRank, LexRank, greedy Qwen3-8B) use one output for the three seeds.
+No model is run. Output: Results_Score/phan_bien/BANG_3SEED_MUC5.json
+"""
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..")))  # repo root
 from transmtl import paths
 import ast, json, os, pickle, sys, unicodedata
@@ -14,16 +16,16 @@ SEEDS = [42, 41, 43]; sfx = lambda s: "" if s == 42 else f"_S{s}"
 v0 = pickle.load(open(R + "SinhTK_CQK_GSG2_FTMT_test_fkd_bau_cum.pkl", "rb")); ids = v0["article_id"]; N = len(ids)
 GOLD = dict(zip(ids, v0["gold_kws"]))
 te = pd.read_csv(paths.SPLIT_DIR + "/test.csv").set_index("article_id")
-SRC = {i: tach_tu_xet_co_mat(str(te.loc[i, "content"])) for i in ids}  # 17/12: bo dau cau (truoc: tach theo khoang trang)
+SRC = {i: tach_tu_xet_co_mat(str(te.loc[i, "content"])) for i in ids}
 GS = {i: {normalize_phrase(x) for x in GOLD[i] if str(x).strip()} for i in ids}
 GS_CO = {i: {g for g in GS[i] if _cum_co_trong_bai(g, SRC[i])} for i in ids}
 sc = tao_rouge_scorer()
 lst = lambda x: x if isinstance(x, list) else ast.literal_eval(x) if str(x).strip().startswith("[") else []
 
-def rouge(d):            # d: id -> tom tat -> mang (N, 3) R1 R2 RL
+def rouge(d):  # d: id -> summary; returns an (N, 3) array R1 R2 RL
     ref = REF
     return np.array([[sc.score(ref[i], d.get(i, "") or "")[k].fmeasure for k in ("rouge1", "rouge2", "rougeL")] for i in ids])
-def dem(d):              # d: id -> list cum -> mang (N, 7): khop, du_doan, vang | khop_co, dd_co, vang_co | khop_vang/dd_vang/vang_vang
+def dem(d):  # d: id -> phrases; returns (N, 7+) counts: match, predicted, gold | present ... | absent ...
     out = []
     for i in ids:
         ps = {normalize_phrase(x) for x in d.get(i, []) if str(x).strip()}; gs = GS[i]; gco = GS_CO[i]
@@ -33,7 +35,7 @@ def dem(d):              # d: id -> list cum -> mang (N, 7): khop, du_doan, vang
 def prf(a, p, g):
     P = a / max(p, 1); Rr = a / max(g, 1); return P, Rr, (2 * P * Rr / (P + Rr) if P + Rr else 0.0)
 
-# ---------------- nap du doan ----------------
+# ---------------- load the predictions ----------------
 tt42 = pickle.load(open(R + "SinhTK_CQK_GSG2_FTMT_test_fkd_giai_ma_tt.pkl", "rb")); REF = dict(zip(tt42["article_id"], tt42["ref_sum"]))
 def tm_tt(ten):
     p = R + ten + "_test_fkd_giai_ma_tt.pkl"
@@ -63,7 +65,7 @@ for s in SEEDS:
     TK.setdefault("mT5-base + CRF (đa nhiệm)", {})[s] = bl(f"ptr_mt5-base_joint_S{s}", "pred_kws")
     TK.setdefault("Qwen3-8B", {})[s] = bl("llm_Qwen3-8B_test", "pred_kws")
 
-# ---------------- cham ----------------
+# ---------------- scores ----------------
 RG = {}; CT = {}; cache = {}
 def rg(he, s):
     d = TT[he][s]
@@ -82,7 +84,7 @@ def F1(c, ix): return prf(*c[ix, :3].sum(0))[2]
 def boot(f):
     bs = np.array([f(ix) for ix in MAU]); lo, hi = np.percentile(bs, [2.5, 97.5]); return float(f(FULL)), float(lo), float(hi)
 
-kq = {"tom_tat": {}, "tu_khoa": {}, "hai_tac_vu": {}, "_ghi_chu": "TB +- SD mau qua seed; hieu = TransMTL - he, cung seed; y_nghia = so seed co KTC95 khong chua 0"}
+kq = {"tom_tat": {}, "tu_khoa": {}, "hai_tac_vu": {}, "_ghi_chu": "mean +- sample SD over the seeds; difference = TransMTL - system, same seed; y_nghia = number of seeds whose 95 % CI excludes 0"}
 def gop(vals):
     v = [x for x in vals if x is not None]
     return {"tung_seed": v, "TB": float(np.mean(v)) if v else None, "SD": float(np.std(v, ddof=1)) if len(v) > 1 else None, "n": len(v)}
@@ -99,7 +101,7 @@ for he in TT:
     r = {"R-1": gop([m[:, 0].mean() for m in M.values()]), "R-2": gop([m[:, 1].mean() for m in M.values()]), "R-L": gop([m[:, 2].mean() for m in M.values()]), "seed": list(M)}
     if he != "TransMTL":
         r["hieu_R-L"] = gop_hieu([boot(lambda ix, s=s: rg("TransMTL", s)[ix, 2].mean() - M[s][ix, 2].mean()) for s in M])
-    kq["tom_tat"][he] = r; print("[tom tat]", he, round(r["R-L"]["TB"], 4), flush=True)
+    kq["tom_tat"][he] = r; print("[summary]", he, round(r["R-L"]["TB"], 4), flush=True)
 for he in TK:
     C = {s: ct(he, s) for s in SEEDS}; C = {s: c for s, c in C.items() if c is not None}
     if not C: continue
@@ -108,8 +110,8 @@ for he in TK:
          "F1_co": m(lambda c: prf(*c[:, 3:6].sum(0))[2]), "F1_vang": m(lambda c: prf(*c[:, 6:9].sum(0))[2]), "cum_moi_bai": m(lambda c: c[:, 1].mean()), "seed": list(C)}
     if he != "TransMTL":
         r["hieu_F1"] = gop_hieu([boot(lambda ix, s=s: F1(ct("TransMTL", s), ix) - F1(C[s], ix)) for s in C])
-    kq["tu_khoa"][he] = r; print("[tu khoa]", he, round(r["F1"]["TB"], 4), flush=True)
-# he hai tac vu / pipeline: Combined = (R-L tom tat + F1 tu khoa)/2
+    kq["tu_khoa"][he] = r; print("[keyphrases]", he, round(r["F1"]["TB"], 4), flush=True)
+# Two-task systems and pipelines: Combined = (summary R-L + keyphrase F1) / 2
 CAP = [("TransMTL", "TransMTL", "TransMTL")] + [(f"{a} + {b}", a, b) for a in ("TextRank", "LexRank", "T5-small") for b in ("TextRank", "BiLSTM", "PhoBERT")] + \
       [(f"{a} + PhoBERT", a, "PhoBERT") for a in ("ViT5-base", "mT5-base", "BARTpho-syllable")] + \
       [("mT5-base + CRF (đa nhiệm)", "mT5-base + CRF (đa nhiệm)", "mT5-base + CRF (đa nhiệm)"), ("Qwen3-8B", "Qwen3-8B", "Qwen3-8B")]
@@ -119,6 +121,6 @@ for ten, a, b in CAP:
     r = {"R-L": gop([rg(a, s)[:, 2].mean() for s in ss]), "F1": gop([F1(ct(b, s), FULL) for s in ss]), "Combined": gop([cb(a, b, s, FULL) for s in ss]), "seed": ss}
     if ten != "TransMTL":
         r["hieu_Combined"] = gop_hieu([boot(lambda ix, s=s: cb("TransMTL", "TransMTL", s, ix) - cb(a, b, s, ix)) for s in ss])
-    kq["hai_tac_vu"][ten] = r; print("[hai tac vu]", ten, round(r["Combined"]["TB"], 4), flush=True)
+    kq["hai_tac_vu"][ten] = r; print("[two tasks]", ten, round(r["Combined"]["TB"], 4), flush=True)
 json.dump(kq, open("Results_Score/phan_bien/BANG_3SEED_MUC5.json", "w"), ensure_ascii=False, indent=1)
-print("da ghi Results_Score/phan_bien/BANG_3SEED_MUC5.json")
+print("written: Results_Score/phan_bien/BANG_3SEED_MUC5.json")

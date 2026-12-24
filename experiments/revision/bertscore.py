@@ -1,6 +1,8 @@
-"""R1.4 — BERTScore tu cai dat (Zhang et al. 2020): FacebookAI/xlm-roberta-large, lop an 17 (mac dinh cua thu vien
-bert_score cho xlm-roberta-large), KHONG idf, KHONG rescale (khong co baseline tieng Viet), cat 510 token, bo token dac
-biet, ghep tham lam cosine. Bao cao P/R/F1 TB tren 6 504 bai test + KTC bootstrap ghep cap (2 000 lan) TransMTL - he khac."""
+"""R1.4 - BERTScore (Zhang et al., 2020) with FacebookAI/xlm-roberta-large, layer 17 (the default of the
+bert_score library for this model), without idf and without rescaling (no Vietnamese baseline exists), texts cut
+at 510 tokens, special tokens removed, greedy cosine matching. Reports mean P/R/F1 on the 6,504 test articles and
+the paired bootstrap CI (2,000 resamples) of TransMTL - other systems.
+"""
 import json, os, sys, numpy as np, torch
 from transformers import AutoModel, AutoTokenizer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from systems import tom_tat
@@ -13,7 +15,7 @@ def nhung(ts, bs=64):
         e = tok(ts[i:i + bs], return_tensors="pt", padding=True, truncation=True, max_length=512).to("cuda")
         h = mh(**e, output_hidden_states=True).hidden_states[LOP].float()
         h = torch.nn.functional.normalize(h, dim=-1); m = e["attention_mask"].clone(); m[:, 0] = 0
-        m[torch.arange(m.size(0)), e["attention_mask"].sum(1) - 1] = 0          # bo <s> va </s>
+        m[torch.arange(m.size(0)), e["attention_mask"].sum(1) - 1] = 0  # drop <s> and </s>
         out += [h[j][m[j].bool()].cpu() for j in range(h.size(0))]
     return out
 he, ref = tom_tat(int(sys.argv[1]) if len(sys.argv) > 1 else 42); ids = list(ref)
@@ -32,5 +34,5 @@ for ten in F:
     d0 = F["TransMTL v4"] - F[ten]; bs = np.array([d0[ix].mean() for ix in mau])
     kq[ten]["TransMTL_tru_he_nay"] = {"chenh": float(d0.mean()), "KTC95": np.percentile(bs, [2.5, 97.5]).tolist()}
 kq["_cau_hinh"] = {"mo_hinh": M, "lop": LOP, "idf": False, "rescale": False, "max_len": 512, "so_bai": len(ids)}
-SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 42   # SUA 11/12: seed khac 42 ghi tep rieng
+SEED = int(sys.argv[1]) if len(sys.argv) > 1 else 42  # seeds other than 42 are written to separate files
 json.dump(kq, open("Results_Score/phan_bien/BERTSCORE.json" if SEED == 42 else f"Results_Score/phan_bien/BERTSCORE_S{SEED}.json", "w"), ensure_ascii=False, indent=1); print(json.dumps(kq, ensure_ascii=False, indent=1))

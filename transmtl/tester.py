@@ -1,4 +1,3 @@
-# tester.py
 from . import paths
 import logging
 import time
@@ -7,13 +6,11 @@ import torch
 from rouge_score import rouge_scorer
 
 from .data_utils import get_loaders, get_loaders_presplit, subword_labels_to_word_labels
-# FIX: đổi TransMTL_v2 → TransMTL
 from .model import TransformerMTL
 from .preprocessing import load_fasttext_bin_embeddings, seed_everything, ids_to_text, convert_tags_to_keyphrases
-# FIX: đổi utils_v2 → utils  +  thêm compute_summary_loss_from_logprobs
 from .utils import (
     compute_summary_loss_from_logits,
-    compute_summary_loss_from_logprobs,   # FIX 4: cần cho copy mechanism
+    compute_summary_loss_from_logprobs,
     subword_labels_to_word_labels_fallback,
     load_checkpoint_state,
     ensure_decoder_sos,
@@ -24,20 +21,12 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("test")
 
 
-# ============================================================
-#  FIX 2: Decode ids → text dùng tokenizer.decode() (BPE-aware)
-# ============================================================
 def _decode_ids_to_text(ids, tokenizer, idx2word, pad_idx, cls_idx, sep_idx, cat_eos=True):
+    """Decode ids with tokenizer.decode(), which handles the byte-level BPE prefix (Ġ).
+    Falls back to ids_to_text() when no tokenizer is available.
     """
-    Ưu tiên tokenizer.decode() để xử lý đúng byte-level BPE prefix (Ġ).
-    Tránh lỗi: "ng" + "ày" → "ng ày" thay vì "ngày".
-    Fallback về ids_to_text() khi tokenizer không có sẵn.
-    """
-    # SUA 18/11 (chep tu TransMTL_FKD, P1 08/10): CAT tai <eos> dau tien truoc
-    # khi loc. Truoc day ham chi LOC ky hieu <eos> nen moi token beam search sinh
-    # sau <eos> (beam da xong van tiep tuc noi token) lot vao van ban tom tat.
-    # Chuoi vang chi co mot <eos> o cuoi nen khong doi.
-    # cat_eos=False chi dung de tai tao cach cham cu khi doi chieu.
+    # Cut at the first <eos>: a finished beam can keep generating tokens after it.
+    # cat_eos=False only reproduces an earlier way of scoring, for comparison.
     ids = list(ids)
     if cat_eos and sep_idx is not None:
         for _k, _v in enumerate(ids):
@@ -58,17 +47,12 @@ def _decode_ids_to_text(ids, tokenizer, idx2word, pad_idx, cls_idx, sep_idx, cat
             return tokenizer.decode(filtered).strip()
         except Exception:
             pass
-    # fallback
     return ids_to_text(filtered, idx2word, pad_idx, cls_idx, sep_idx)
 
 
-# ============================================================
-#  FIX 4: Chọn loss function phù hợp (CE vs NLL)
-# ============================================================
 def _compute_summary_loss(out, tgt_sum, pad_idx, ignore_index, label_smoothing, device):
-    """
-    Dùng NLLLoss khi copy mechanism bật (summary_log_probs có sẵn).
-    Dùng CrossEntropyLoss khi chỉ có summary_logits.
+    """NLLLoss when the copy mechanism is on (summary_log_probs available),
+    CrossEntropyLoss when only summary_logits is available.
     """
     log_probs = out.get("summary_log_probs")
     logits    = out.get("summary_logits")
@@ -86,23 +70,20 @@ def _compute_summary_loss(out, tgt_sum, pad_idx, ignore_index, label_smoothing, 
     return torch.tensor(0.0, device=device)
 
 
-# ============================================================
-#  run_test
-# ============================================================
 def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d_model, pad_idx,
              pretrained_vec_path, num_layers, num_heads, dff, dropout, freeze_embeddings, mmoe_num_experts,
              mmoe_expert_hidden, mmoe_gate_hidden, mmoe_dropout, mmoe_use_residual, mmoe_gate_temperature,
              mmoe_residual_scale, ignore_index, device, use_mmoe, use_synonym, synonym_path, size_vocab,
-             # Ten tep ket qua: <checkpoint>_<result_suffix>_results.txt
+             # Result file: <checkpoint>_<result_suffix>_results.txt
              result_suffix="test",
-             # Ghi du doan tung bai (pickle) de doi chieu / bootstrap ngoai tuyen
+             # Per-article predictions (pickle), for comparisons and the bootstrap
              dump_preds_path=None,
-             # THEM 18/11/2026: cham tren data_split cua FKD (test.csv), vang tu khoa = TOAN BO cleaned_keywords
+             # Score the fixed split (test.csv); the gold keyphrases are all phrases of cleaned_keywords
              split_dir=None, tokenizer_dir=paths.TOKENIZER_DIR,
-             # THEM 19/11/2026 — nang cap muc 2–3 (chi dung voi split_dir):
+             # Options that need split_dir:
              giai_ma_am_tiet=False, o_bias=0.0, chon_o_bias_val=False):
 
-    # FIX 2: lấy tokenizer từ dataset object (ds ở vị trí cuối)
+    # The dataset object is the last item
     if split_dir is not None:
         _, val_loader, test_loader, vocab, pad_idx, word2idx, idx2word, _, ds, ds_va, ds_te = get_loaders_presplit(
             split_dir, len_in, len_out, num_workers, batch_size,
@@ -117,7 +98,7 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
         )
     tokenizer = getattr(ds, "tokenizer", None)
     if tokenizer is None:
-        logger.warning("Tokenizer not found in dataset — ROUGE sẽ dùng fallback ids_to_text.")
+        logger.warning("Tokenizer not found in dataset — ROUGE will use ids_to_text.")
 
     emb_matrix = None
     if pretrained_vec_path is not None:
@@ -125,7 +106,6 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
             word2idx, pretrained_vec_path, d_model, pad_idx, use_synonym, synonym_path
         )
 
-    # FIX 4 + FIX 6: thêm use_copy=True
     model = TransformerMTL(
         num_layers=num_layers, d_model=d_model, num_heads=num_heads, dff=dff,
         max_len_in=len_in, max_len_out=len_out, dropout=dropout,
@@ -139,32 +119,32 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
         mmoe_gate_temperature=mmoe_gate_temperature,
         mmoe_residual_scale=mmoe_residual_scale,
         use_mmoe=use_mmoe,
-        use_copy=True,    # FIX 4: phải khớp với lúc train
+        use_copy=True,  # must match the training configuration
     )
     model = model.to(device)
 
     state = load_checkpoint_state(path_weight, device)
     _missing, _unexpected = model.load_state_dict(state, strict=False)
-    # SUA 18/11: strict=False tung im lang bo qua tham so lech cau hinh -> bao ra.
+    # strict=False silently skips mismatched parameters, so report them
     if _missing or _unexpected:
-        logger.warning(f"Checkpoint KHONG khop mo hinh: thieu {list(_missing)[:5]} "
-                       f"(tong {len(_missing)}), thua {list(_unexpected)[:5]} (tong {len(_unexpected)})")
+        logger.warning(f"The checkpoint does NOT match the model: missing {list(_missing)[:5]} "
+                       f"(total {len(_missing)}), unexpected {list(_unexpected)[:5]} (total {len(_unexpected)})")
     else:
-        logger.info("Checkpoint khop mo hinh: khong thieu, khong thua tham so.")
+        logger.info("The checkpoint matches the model: no missing or unexpected parameters.")
     model.eval()
 
-    # THEM 19/11: chon o_bias tren VAL (test chi chay mot lan voi gia tri da chon)
+    # Choose o_bias on validation; the test set is scored once with the chosen value
     from . import training_extras as NC
     bang_o_bias = None
     if chon_o_bias_val:
         o_bias, bang_o_bias = NC.chon_o_bias(model, val_loader, [list(g) for g in ds_va.keywords_text],
                                              ds.tokenizer, pad_idx, device)
         for _b, _r in bang_o_bias.items():
-            logger.info(f"[VAL o_bias {_b:.2f}] P {_r['P']:.4f} R {_r['R']:.4f} F1 {_r['F1']:.4f} | {_r['cum_moi_bai']:.2f} cum/bai")
-        logger.info(f"[VAL] chon o_bias = {o_bias}")
+            logger.info(f"[VAL o_bias {_b:.2f}] P {_r['P']:.4f} R {_r['R']:.4f} F1 {_r['F1']:.4f} | {_r['cum_moi_bai']:.2f} phrases/article")
+        logger.info(f"[VAL] selected o_bias = {o_bias}")
     kw_at_b0 = []; kw_at_b = []
 
-    # SUA 18/11: bo tach am tiet tieng Viet — bo mac dinh cua rouge_score xoa chu co dau.
+    # Vietnamese syllable tokenizer for ROUGE
     from .evaluation import tao_rouge_scorer
     scorer       = tao_rouge_scorer(["rouge1", "rouge2", "rougeL"])
     rouge1_list  = []; rouge2_list = []; rougel_list = []
@@ -187,13 +167,12 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
             src    = src.to(device); tgt_sum = tgt_sum.to(device); labels = labels.to(device)
             B_cur  = src.size(0)
 
-            # Đảm bảo target có SOS để tính loss chuẩn như lúc train
+            # The target needs SOS for the same loss as in training
             tgt_sum_sos = ensure_decoder_sos(tgt_sum, model, device)
             out = model(inp=src, tar=tgt_sum_sos, labels=labels, task="both", training=False)
             key_nll = out.get("key_nll", 0.0)
 
-            # FIX 3 + FIX 5: Beam search (auto-regressive, có copy mechanism)
-            # Fallback đúng: dùng greedy_decode_batch thay vì teacher-forced argmax
+            # Beam search with the copy mechanism, otherwise greedy auto-regressive decoding
             gen_ids_list = None
             try:
                 gen_ids_list = model.beam_search_generate_batch(
@@ -202,7 +181,6 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
             except Exception as e:
                 logger.debug(f"Beam search failed → fallback greedy: {e}")
                 try:
-                    # FIX 5: dùng greedy auto-regressive (không phải teacher-forced argmax)
                     gen_ids_list = model.greedy_decode_batch(src, max_len=model.max_len_out)
                 except Exception as e2:
                     logger.debug(f"Greedy decode also failed: {e2}")
@@ -229,13 +207,11 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
 
                 subword_len = len(token_maps[i]) if token_maps is not None else src.size(1)
 
-                # FIX 2: reference text dùng tokenizer.decode()
                 ref_ids  = tgt_np[i].tolist()
                 ref_text = _decode_ids_to_text(
                     ref_ids, tokenizer, idx2word, pad_idx, model.cls_idx, model.sep_idx
                 )
 
-                # FIX 2: predicted text dùng tokenizer.decode()
                 gen_seq  = gen_ids_list[i] if i < len(gen_ids_list) else []
                 pred_ids = list(gen_seq) if isinstance(gen_seq, (list, tuple, np.ndarray)) else []
                 pred_text = _decode_ids_to_text(
@@ -255,7 +231,7 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
                 except Exception as e:
                     logger.debug(f"ROUGE scoring failed sample {i}: {e}")
 
-                # KEY: map subword → word-level
+                # Keyphrases: map subword tags to words
                 if key_decoded is not None:
                     sub_pred = [int(x) for x in key_decoded[i][:subword_len]]
                 else:
@@ -304,7 +280,7 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
                 if dump_records is not None:
                     dump_records.append({
                         "pred_sum": pred_text,
-                        # ban KHONG cat <eos> (cach cu) — chi de doi chieu
+                        # Without the cut at <eos>, for comparison only
                         "pred_sum_khong_cat_eos": _decode_ids_to_text(
                             pred_ids, tokenizer, idx2word, pad_idx,
                             model.cls_idx, model.sep_idx, cat_eos=False),
@@ -314,7 +290,6 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
                     })
                 n_samples += 1
 
-            # FIX 4: tính summary loss dùng _compute_summary_loss (hỗ trợ copy)
             batch_sum_loss = float(
                 _compute_summary_loss(
                     out, tgt_sum_sos, pad_idx, ignore_index,
@@ -325,21 +300,20 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
             total_sum_loss += batch_sum_loss * B_cur
             total_key_loss += batch_key_loss * B_cur
 
-    # ---- THEM 18/11/2026: cham giong FKD tren data_split -------------------------------
+    # ---- Scores on the fixed split ----
     ket_qua_fkd = None
     if ds_te is not None:
         import json as _json
         from .evaluation import evaluate_keyphrase_full, novel_ngram_ratio, evaluate_keyphrase_lists as _ekl
-        assert n_samples == len(ds_te.keywords_text), "test loader phai giu thu tu (shuffle=False)"
+        assert n_samples == len(ds_te.keywords_text), "the test loader must keep the order (shuffle=False)"
         gold_full = [list(g) for g in ds_te.keywords_text]
-        # Cum du doan lay theo tu tach bang khoang trang nen co the dinh dau cau ("Mỹ,").
-        # Ban "bo_dau_cau" chi bo dau cau O HAI DAU cum (nhu normalize_keyword_for_matching
-        # khi gan nhan) — xu ly dau ra cua mo hinh, khong doi thuoc do.
+        # Predicted phrases are built from whitespace-separated words, so punctuation can stick to them ("Mỹ,").
+        # The "bo_dau_cau" variant strips punctuation at both ends of the predicted phrases; the metric is the same.
         _DC = " \"'“”‘’(),.:;!?—-[]{}<>…"
         pred_bdc = [[x for x in (k.strip(_DC) for k in ks) if x] for ks in all_pred_kws]
         k_tho = evaluate_keyphrase_full(all_pred_kws, gold_full, all_src_texts)
         k_bdc = evaluate_keyphrase_full(pred_bdc, gold_full, all_src_texts)
-        k_nhan = _ekl(all_pred_kws, all_gold_kws)   # vang tu nhan BIOES (cach v3 cu)
+        k_nhan = _ekl(all_pred_kws, all_gold_kws)  # gold phrases rebuilt from the BIOES labels
         nov = {f"novel-{n}gram": float(np.mean([novel_ngram_ratio(p, s_, n) for p, s_ in zip(all_pred_sums, all_src_texts)]))
                for n in (1, 2, 3)}
         r = {"ROUGE-1": float(np.mean(rouge1_list)), "ROUGE-2": float(np.mean(rouge2_list)),
@@ -358,7 +332,7 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
                 "cum_moi_bai_o_bias_chon": float(np.mean([len(x) for x in kw_at_b])),
                 "ty_le_bai_khong_co_cum": float(np.mean([len(x) == 0 for x in kw_at_b])),
             }
-            logger.info(f"[NANG CAP] Key-F1 am tiet o_bias 0: {k_at0['micro']['F1-score']:.4f} | "
+            logger.info(f"[TEST] syllable-level Key-F1 o_bias 0: {k_at0['micro']['F1-score']:.4f} | "
                         f"o_bias {o_bias}: {k_atb['micro']['F1-score']:.4f} "
                         f"(P {k_atb['micro']['Precision']:.4f} R {k_atb['micro']['Recall']:.4f}) | "
                         f"Combined {nang_cap['Combined_am_tiet_o_bias_chon']:.4f}")
@@ -381,15 +355,15 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
                 if giai_ma_am_tiet:
                     _rec["pred_kws_am_tiet_o_bias_0"] = kw_at_b0[_k]
                     _rec["pred_kws_am_tiet_o_bias_chon"] = kw_at_b[_k]
-        logger.info(f"[FKD] R-1 {r['ROUGE-1']:.4f} R-2 {r['ROUGE-2']:.4f} R-L {r['ROUGE-L']:.4f} | "
-                    f"Key-F1 day du {k_tho['micro']['F1-score']:.4f} (bo dau cau {k_bdc['micro']['F1-score']:.4f}) | "
-                    f"Key-F1 vang tu nhan {k_nhan['F1-score']:.4f}")
+        logger.info(f"[TEST] R-1 {r['ROUGE-1']:.4f} R-2 {r['ROUGE-2']:.4f} R-L {r['ROUGE-L']:.4f} | "
+                    f"Key-F1 all gold phrases {k_tho['micro']['F1-score']:.4f} (punctuation stripped {k_bdc['micro']['F1-score']:.4f}) | "
+                    f"Key-F1 gold from labels {k_nhan['F1-score']:.4f}")
 
     if dump_records is not None:
         import pickle as _pkl
         with open(dump_preds_path, "wb") as _f:
             _pkl.dump({"model": path_weight, "records": dump_records}, _f)
-        logger.info(f"Đã ghi {len(dump_records)} dự đoán/mẫu → {dump_preds_path}")
+        logger.info(f"Wrote {len(dump_records)} predictions → {dump_preds_path}")
 
     elapsed = time.time() - start
     logger.info(f"Evaluation finished in {elapsed:.1f}s on {n_samples} samples.")
@@ -418,8 +392,8 @@ def run_test(path_weight, data_path, len_in, len_out, num_workers, batch_size, d
     result_txt_path = path_weight.replace(".pt", f"_{result_suffix}_results.txt")
     with open(result_txt_path, "w", encoding="utf-8") as f:
         f.write(f"=== FINAL TEST RESULTS ({'MMoE' if use_mmoe else 'Direct'} | Copy: ON) ===\n")
-        f.write("# Danh gia da sua 18/11: ROUGE tach am tiet tieng Viet + cat tai <eos> dau tien\n")
-        f.write(f"# So bai test: {n_samples}\n")
+        f.write("# ROUGE with the Vietnamese syllable tokenizer; summaries cut at the first <eos>\n")
+        f.write(f"# Test articles: {n_samples}\n")
         f.write(f"Avg Summary Loss: {avg_sum_loss:.4f}\n")
         f.write(f"Avg Key Loss:     {avg_key_loss:.4f}\n")
         f.write(f"ROUGE-1: {rouge1:.4f}\n")

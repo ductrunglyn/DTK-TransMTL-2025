@@ -1,4 +1,3 @@
-# data_utils.py
 from . import paths
 import os
 import logging
@@ -16,23 +15,19 @@ from .preprocessing import *
 logger = logging.getLogger("data_utils")
 logger.setLevel(logging.INFO)
 
-# -------------------------
-# Dataset: dùng BPE tokenizer đã train; lưu token->word map & word_texts để chuyển nhãn
-# -------------------------
+# Dataset. It keeps the token -> word map and the words of every article, which are needed to map
+# predicted labels back to text.
 class MultiTaskDataset(Dataset):
     def __init__(self, csv_file: str, tokenizer_dir: str = "vocab_subword", max_len_in: int = LEN_IN, max_len_out: int = LEN_OUT,
                  add_special_tokens: bool = True, allow_overlapping: bool = False, vocab_size: int = 30000, min_frequency: int = 2,
                  keywords_col: str = "keywords", ensure_tokenizer: bool = True, cum_goc: bool = False,
                  muc_tieu_tk: bool = False, len_key: int = 64):
-        # THEM 18/11/2026 (chay tren data_split giong FKD), mac dinh giu nguyen hanh vi cu:
-        #   keywords_col="cleaned_keywords" : cot tu khoa FKD dung (doc bang parse_keywords_field)
-        #   ensure_tokenizer=False         : dung tokenizer co dinh da dung san (vocab_subword_fkd,
-        #                                    chep tu FKD — dung tren trainval.csv) -> vocab giong FKD
-        #   cum_goc=True                   : sua LOI-012 cua FKD — gan nhan BIOES bang cum tu khoa
-        #                                    GOC. Cach cu " ".join(token BPE byte-level) khong bao gio
-        #                                    khop chu co dau (FKD do: 9,4 % cum khop thay vi 64,9 %).
+        # keywords_col      column with the gold keyphrases (the fixed split uses "cleaned_keywords")
+        # ensure_tokenizer  False = use the prebuilt tokenizer in tokenizer_dir as it is
+        # cum_goc           True = build the BIOES labels from the original phrases; joining byte-level BPE
+        #                   tokens with spaces never matches words that carry Vietnamese diacritics
+        # muc_tieu_tk       True = also build the target sequence of the keyphrase decoder
         super().__init__()
-        # ensure tokenizer exists (train if needed)
         if ensure_tokenizer:
             ensure_tokenizer_for_csv(csv_file, vocab_size=vocab_size, min_frequency=min_frequency, tokenizer_dir=tokenizer_dir)
 
@@ -48,29 +43,28 @@ class MultiTaskDataset(Dataset):
         text_col = "content"
         summary_col = "summary"
         if keywords_col not in df.columns:
-            raise ValueError(f"CSV '{csv_file}' thieu cot '{keywords_col}'")
-        # THEM 20/11/2026: muc_tieu_tk=True -> them chuoi dich cho nhanh SINH tu khoa
-        #   (<sos> c1 <sep> c2 ... <eos>, xem keyword_targets.py); __getitem__ tra them phan tu thu 8.
+            raise ValueError(f"CSV '{csv_file}' has no column '{keywords_col}'")
+        # Target of the keyphrase decoder: <sos> c1 <sep> c2 ... <eos> (see keyword_targets.py), returned
+        # as the eighth item of __getitem__.
         self.muc_tieu_tk = bool(muc_tieu_tk)
         self.key_ids: List[List[int]] = []
         if self.muc_tieu_tk:
             from . import keyword_targets as _ST
             _ids_db = [tokenizer.token_to_id(t) for t in ("<sos>", "<sep>", "<eos>")]
             if any(x is None for x in _ids_db):
-                raise ValueError("Tokenizer thieu <sos>/<sep>/<eos> cho nhanh sinh tu khoa")
+                raise ValueError("The tokenizer lacks <sos>/<sep>/<eos>, which the keyphrase decoder needs")
         self.article_ids = [str(x) for x in df["article_id"]] if "article_id" in df.columns else [str(i) for i in range(len(df))]
-        self.keywords_text: List[List[str]] = []   # danh sach vang DAY DU (giong FKD keywords_text)
+        self.keywords_text: List[List[str]] = []  # full gold keyphrase list
         keywords_raw: List[List[str]] = []
 
         texts_tokens: List[List[str]] = []
         summaries_tokens: List[List[str]] = []
         keywords_tokenized: List[List[List[str]]] = []
 
-        # maps per sample for evaluation
+        # Per-sample maps used in evaluation
         self.raw_texts: List[str] = []
         self.token_to_word_maps: List[List[int]] = []
         self.word_texts_list: List[List[str]] = []
-        # NEW: store token offsets (char start,end) for each subword token
         self.token_offsets_list: List[List[Tuple[int, int]]] = []
 
         logger.info("Tokenizing dataset texts with BPE tokenizer...")
@@ -92,7 +86,7 @@ class MultiTaskDataset(Dataset):
                 t_tokens = [tokenizer.token_to_str(tokenizer.token_to_id("<unk>"))] if tokenizer.token_to_id("<unk>") is not None else ["<unk>"]
                 t_offsets = [(0, len(txt))]
 
-            # --- IMPORTANT: truncate tokens and offsets *together* to keep them aligned ---
+            # Truncate tokens and offsets together to keep them aligned
             if len(t_tokens) > max_len_in:
                 t_tokens = t_tokens[:max_len_in]
                 t_offsets = t_offsets[:max_len_in]
@@ -101,24 +95,23 @@ class MultiTaskDataset(Dataset):
             self.raw_texts.append(txt)
             self.token_offsets_list.append(t_offsets)
 
-            # compute word spans and token->word map
+            # Word spans and token -> word map
             words_spans = get_word_spans(txt)
             word_texts = [w for (w, s, e) in words_spans]
             self.word_texts_list.append(word_texts)
             token_to_word = []
             for (ts, te) in t_offsets:
-                # find word that contains ts (or overlaps)
                 w_idx = None
                 for idx_w, (_, ws, we) in enumerate(words_spans):
                     if ts >= ws and te <= we:
                         w_idx = idx_w
                         break
-                    # fallback if token spans overlap partially
+                    # Fallback: partial overlap
                     if (ts < we and te > ws):
                         w_idx = idx_w
                         break
                 if w_idx is None:
-                    # fallback to nearest word by start position
+                    # Fallback: nearest word by start position
                     nearest = None
                     min_dist = None
                     for idx_w, (_, ws, we) in enumerate(words_spans):
@@ -130,12 +123,10 @@ class MultiTaskDataset(Dataset):
                 token_to_word.append(int(w_idx))
             self.token_to_word_maps.append(token_to_word)
 
-            # summary tokens
             enc_sum = tokenizer.encode(sumry)
             s_tokens = enc_sum.tokens
             summaries_tokens.append(s_tokens)
 
-            # keywords tokenized to subword tokens (for convenience - not used for matching)
             kw_list = []
             if raw_kws:
                 for kw in raw_kws.split(","):
@@ -148,7 +139,6 @@ class MultiTaskDataset(Dataset):
                         kw_list.append(kw_tokens)
             keywords_tokenized.append(kw_list)
 
-        # vocab map token->id
         try:
             vocab_map = tokenizer.get_vocab()
         except Exception:
@@ -169,7 +159,6 @@ class MultiTaskDataset(Dataset):
             if idx2word[i] is None:
                 idx2word[i] = f"<unk_{i}>"
 
-        # store attrs
         self.emb_matrix = None
         self.word2idx = vocab_map
         self.idx2word = idx2word
@@ -188,7 +177,7 @@ class MultiTaskDataset(Dataset):
 
         logger.info(f"✅ Tokenizer vocab_size={self.vocab_size}; pad={self.pad_idx} unk={self.unk_idx}")
 
-        # convert texts -> ids and labels (subword-level BIOES)
+        # Convert texts to ids and subword-level BIOES labels
         self.inputs: List[List[int]] = []
         self.attention_masks: List[List[int]] = []
         self.labels: List[List[int]] = []
@@ -204,7 +193,7 @@ class MultiTaskDataset(Dataset):
                 t_tokens = t_tokens[:max_len_in]
             attn = [1] * len(ids)
 
-            # Use char-span based matching to create subword-level BIOES labels
+            # Match phrases by character span to create the labels
             kw_list = keywords_raw[i] if cum_goc else keywords_tokenized[i]
             token_offsets = self.token_offsets_list[i]
             raw_txt = self.raw_texts[i]
@@ -240,7 +229,6 @@ class MultiTaskDataset(Dataset):
         labels = [O] * n
         keyword_spans = []
 
-        # Build keyword strings (approx) from token lists if available
         raw_kws = []
         for kw in keywords:
             if isinstance(kw, list):
@@ -265,15 +253,14 @@ class MultiTaskDataset(Dataset):
                 keyword_spans.append("")
                 continue
 
-            # take first match
+            # Take the first match
             t0, t1 = spans[0]
 
-            # SAFETY: if t0 is outside current truncated tokens, skip this match
             if t0 >= n:
-                # cannot label because tokens truncated -- skip match
+                # Skip matches that fall in the truncated part
                 keyword_spans.append("")
                 continue
-            # clip t1 to last available token index
+            # Clip the end to the last available token
             if t1 >= n:
                 t1 = n - 1
                 if t1 < t0:
@@ -298,7 +285,6 @@ class MultiTaskDataset(Dataset):
         return len(self.inputs)
 
     def __getitem__(self, idx):
-        # return tensors + raw text + maps for evaluation post-processing
         item = (
             torch.tensor(self.inputs[idx], dtype=torch.long),
             torch.tensor(self.summaries_ids[idx], dtype=torch.long),
@@ -313,7 +299,7 @@ class MultiTaskDataset(Dataset):
         return item
 
 
-# Collator: dynamic padding by batch + pass-through lists of strings/lists
+# Collator: dynamic padding per batch; strings and lists are passed through
 class CollateCPU:
     def __init__(self, pad_idx: int, vocab_size: int, ignore_idx: int = IGNORE_INDEX):
         self.pad_idx = int(pad_idx)
@@ -321,7 +307,6 @@ class CollateCPU:
         self.ignore_idx = ignore_idx
 
     def __call__(self, batch):
-        # each item: src, s_ids, attn, labels, raw_text, token_to_word_map, word_texts
         cot = list(zip(*batch))
         src_batch, s_batch, attn_batch, lbl_batch, raw_texts, token_maps, word_texts = cot[:7]
 
@@ -330,7 +315,7 @@ class CollateCPU:
         attn = pad_sequence(attn_batch, batch_first=True, padding_value=0)
         labels = pad_sequence(lbl_batch, batch_first=True, padding_value=self.ignore_idx)
 
-        # sanitize out-of-range
+        # Sanitize out-of-range ids
         try:
             bad_mask = (src < 0) | (src >= self.vocab_size)
             if bad_mask.any():
@@ -339,25 +324,21 @@ class CollateCPU:
         except Exception:
             pass
 
-        # token_maps and word_texts are lists of lists; raw_texts is list of strings
-        if len(cot) > 7:   # THEM 20/11: chuoi dich nhanh sinh tu khoa
+        if len(cot) > 7:  # target of the keyphrase decoder
             k_ids = pad_sequence(cot[7], batch_first=True, padding_value=self.pad_idx)
             return src, s_ids, attn, labels, list(raw_texts), list(token_maps), list(word_texts), k_ids
         return src, s_ids, attn, labels, list(raw_texts), list(token_maps), list(word_texts)
 
-# -------------------------
-# get_loaders: đảm bảo tokenizer được tạo từ CSV trước khi tạo dataset
-# -------------------------
+# Loaders for a single CSV file that is split at random (the tokenizer is trained if it is missing)
 def get_loaders(data_path, len_in, len_out, num_workers, batch_size, val_ratio=0.2, test_ratio=0.2,
                 seed=42, tokenizer_dir: str = "vocab_subword", vocab_size: int = 40000,
                 min_frequency: int = 2, min_freq: int = None):
-    # backward-compatible alias: nếu caller truyền min_freq (từ train.py cũ), dùng nó
+    # min_freq is a backward-compatible alias of min_frequency
     if min_freq is not None:
         min_frequency = int(min_freq)
     else:
         min_frequency = int(min_frequency)
 
-    # ensure tokenizer exists (created from same CSV)
     ensure_tokenizer_for_csv(data_path, vocab_size=vocab_size, min_frequency=min_frequency, tokenizer_dir=tokenizer_dir)
 
     ds = MultiTaskDataset(data_path, tokenizer_dir=tokenizer_dir, max_len_in=len_in, max_len_out=len_out,
@@ -392,10 +373,7 @@ def get_loaders(data_path, len_in, len_out, num_workers, batch_size, val_ratio=0
     return train_loader, val_loader, test_loader, vocab_size, pad_idx, word2idx, idx2word, emb_matrix, ds
 
 
-# ---------------------------------------------------------------------------
-# THEM 18/11/2026: loader cho data_split da chia san (giong TransMTL_FKD
-# get_loaders_presplit) — KHONG chia lai; tokenizer co dinh trong tokenizer_dir.
-# ---------------------------------------------------------------------------
+# Loaders for the fixed split (train.csv, val.csv, test.csv): no re-splitting, prebuilt tokenizer
 def get_loaders_presplit(split_dir, len_in, len_out, num_workers, batch_size,
                          tokenizer_dir=paths.TOKENIZER_DIR, vocab_size=40000, min_frequency=3,
                          chi_test=False, kem_val=False, muc_tieu_tk=False, len_key=64):
@@ -408,7 +386,7 @@ def get_loaders_presplit(split_dir, len_in, len_out, num_workers, batch_size,
     pin = torch.cuda.is_available()
     if chi_test:
         ds_tr = None
-        ds_va = _ds("val") if kem_val else None   # them 19/11: de chon o_bias tren val khi cham
+        ds_va = _ds("val") if kem_val else None  # needed to choose o_bias on validation
         ds_te = _ds("test")
         ref = ds_te
     else:

@@ -1,5 +1,7 @@
-"""Buoc 4 (khong can GPU) — the du lieu (R1.6), bo dong nghia (R3.10), chong lan BIOES (R3.11), quy dao trong so tac vu (R3.7).
-Ra: Results_Score/phan_bien/PHAN_TICH_DU_LIEU.json, QUY_DAO_TRONG_SO_v4.csv"""
+"""Data statistics (no GPU): split card (R1.6), synonym resource (R3.10), overlaps in the BIOES labels (R3.11) and
+the trajectory of the task weights (R3.7).
+Output: Results_Score/phan_bien/PHAN_TICH_DU_LIEU.json, QUY_DAO_TRONG_SO_v4.csv
+"""
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..")))  # repo root
 from transmtl import paths
 import json, re, sys, pickle, unicodedata
@@ -10,7 +12,7 @@ from danh_gia import normalize_phrase
 from du_lieu import gan_nhan_bioes, NHAN
 SPLIT = paths.SPLIT_DIR; OUT = "Results_Score/phan_bien"
 kq = {}
-# ---------- 1. the du lieu ----------
+# ---------- 1. split card ----------
 d = {s: pd.read_csv(f"{SPLIT}/{s}.csv") for s in ["train", "val", "test"]}
 def ngay(x):
     x = str(x)
@@ -28,7 +30,7 @@ for s, v in d.items():
               "bai_thieu_tom_tat": int(v.summary.isna().sum()), "bai_thieu_tu_khoa": int(v.cleaned_keywords.isna().sum()),
               "so_cum_removed_TB": float(v.removed_keywords.map(lambda x: len(eval(x)) if isinstance(x, str) and x.startswith("[") else 0).mean())}
 kq["the_du_lieu"] = the
-# ---------- 2. bo dong nghia ----------
+# ---------- 2. synonym resource ----------
 syn = json.load(open(paths.SYNONYM_ORIGINAL_PATH, encoding="utf-8"))
 from danh_gia import parse_keywords_field
 gold = {s: set(normalize_phrase(k) for x in v.cleaned_keywords for k in parse_keywords_field(x)) for s, v in d.items()}
@@ -42,9 +44,9 @@ kq["dong_nghia"] = {"so_nhom": len(syn), "kich_thuoc_nhom_TB": float(np.mean([le
     "moi_muc_CHI_co_trong_test": len(tv & gold["test"] - gold["train"] - gold["val"]),
     "vi_du": dict(list(syn.items())[:3])}
 log = open("logs/data_fkd/SinhTK_CQK_GSG2_FTMT.log", encoding="utf-8", errors="ignore").read()
-m = re.findall(r"đồng bộ vector cho (\d+) nhóm", log); kq["dong_nghia"]["nhom_dong_bo_duoc_trong_v4"] = int(m[-1]) if m else None
-m = re.findall(r"\[NHUNG SUA\] fastText[^\n]*", log); kq["fasttext_khop"] = m[-1] if m else None
-# ---------- 3. BIOES: cum co trong bai, cum bi bo do chong lan ----------
+m = re.findall(r"(?:đồng bộ vector cho|synchronised vectors of) (\d+) ", log); kq["dong_nghia"]["nhom_dong_bo_duoc_trong_v4"] = int(m[-1]) if m else None
+m = re.findall(r"\[(?:NHUNG SUA|EMBEDDING)\] fastText[^\n]*", log); kq["fasttext_khop"] = m[-1] if m else None
+# ---------- 3. BIOES: phrases present in the article, phrases lost by overlap ----------
 bai = pickle.load(open(f"{ST}/cache/test.pkl", "rb"))
 tong = co_trong_bai = duoc_gan = 0; bo_chong = 0
 for b in bai:
@@ -68,7 +70,7 @@ for b in bai:
             else: bo_chong += 1
 kq["bioes_test"] = {"cum_vang": tong, "co_trong_bai": co_trong_bai, "duoc_gan_nhan": duoc_gan, "co_trong_bai_nhung_khong_gan_duoc": bo_chong,
                     "ty_le_khong_gan_duoc_trong_cum_co_trong_bai": bo_chong / max(co_trong_bai, 1)}
-# ---------- 4. quy dao trong so tac vu v4 ----------
+# ---------- 4. trajectory of the task weights ----------
 rows = []; ep = None
 for line in log.splitlines():
     if line.startswith("Epoch "):
@@ -76,7 +78,7 @@ for line in log.splitlines():
         if m: ep = {"epoch": int(m[1]), "train_loss_tron": float(m[2]), "val_L_tom_tat": float(m[3]), "val_L_tu_khoa": float(m[4])}; rows.append(ep)
     elif ep is not None and line.startswith("Auto-balancing"):
         m = re.search(r"Sum ~ ([\d.]+), Key ~ ([\d.]+)", line); ep["w_tom_tat"], ep["w_tu_khoa"] = float(m[1]), float(m[2])
-    elif ep is not None and "|grad tom tat| / |grad tu khoa|" in line:
+    elif ep is not None and ("|grad tom tat| / |grad tu khoa|" in line or "|summary grad| / |keyphrase grad|" in line):
         ep["ty_le_chuan_grad_tt_tk"] = float(line.rsplit(":", 1)[1])
     elif ep is not None and line.startswith("Metrics:"):
         m = re.search(r"Key F1 ([\d.]+) \| Val Score ([\d.]+)", line); ep["val_F1"], ep["val_score"] = float(m[1]), float(m[2])

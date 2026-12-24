@@ -1,5 +1,6 @@
-"""R1.6 — Kiem tra ro ri giua train/val/test: trung khop chinh xac va gan trung (TF-IDF cosine).
-Ghi ket qua: Results_Score/phan_bien/RO_RI.json + danh sach cap gan trung (csv)."""
+"""R1.6 - leakage check between train/val/test: exact duplicates and near duplicates (TF-IDF cosine).
+Output: Results_Score/phan_bien/RO_RI.json and the list of near-duplicate pairs (csv).
+"""
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..")))  # repo root
 from transmtl import paths
 import json, re, unicodedata, os, sys
@@ -10,15 +11,15 @@ OUT = os.path.join(os.path.dirname(__file__), "..", "..", "Results_Score", "phan
 d = {s: pd.read_csv(f"{SPLIT}/{s}.csv") for s in ["train", "val", "test"]}
 def chuan(x): x = unicodedata.normalize("NFC", str(x)).lower(); return re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", x)).strip()
 kq = {"so_bai": {s: len(v) for s, v in d.items()}}
-# 1. ID trung
+# 1. Duplicate IDs
 ids = {s: set(v.article_id) for s, v in d.items()}
 kq["id_trung"] = {f"{a}-{b}": len(ids[a] & ids[b]) for a, b in [("train","val"),("train","test"),("val","test")]}
-# 2. trung khop chinh xac sau chuan hoa
+# 2. Exact duplicates after normalisation
 for cot in ["content", "summary", "title"]:
     h = {s: v[cot].map(chuan) for s, v in d.items()}
     kq[f"trung_chinh_xac_{cot}"] = {f"{a}-{b}": int(h[b].isin(set(h[a])).sum()) for a, b in [("train","val"),("train","test"),("val","test")]}
     kq[f"trung_noi_bo_{cot}"] = {s: int(h[s].duplicated().sum()) for s in h}
-# 3. gan trung: TF-IDF tu 1-2 gram tren noi dung, cosine lon nhat toi train (va val->test)
+# 3. Near duplicates: TF-IDF of word 1-2-grams of the content, highest cosine to train (and val -> test)
 vec = TfidfVectorizer(ngram_range=(1, 2), min_df=2, max_features=500000, sublinear_tf=True, dtype=np.float32)
 Xtr = vec.fit_transform(d["train"].content.map(chuan))
 X = {"train": Xtr, "val": vec.transform(d["val"].content.map(chuan)), "test": vec.transform(d["test"].content.map(chuan))}
@@ -41,7 +42,7 @@ for a, b in [("test","train"),("val","train"),("test","val")]:
                     "ngay": d[a].publish_time.iloc[i], "ngay_kia": d[b].publish_time.iloc[g[i]]})
 m, _ = max_cos(Xtr, Xtr, cung=True)
 kq["gan_trung_noi_bo_train"] = {f">={t}": int((m >= t).sum()) for t in nguong}
-# 4. thong ke dataset card
+# 4. Statistics for the dataset card
 for s, v in d.items():
     t = pd.to_datetime(v.publish_time, errors="coerce", dayfirst=True)
     kq.setdefault("thoi_gian", {})[s] = [str(t.min()), str(t.max()), int(t.isna().sum())]

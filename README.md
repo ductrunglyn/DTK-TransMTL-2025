@@ -1,5 +1,10 @@
 # TransMTL: joint abstractive summarisation and keyphrase generation for Vietnamese news
 
+Code of the paper *TransMTL: A Lightweight Multi-Task Transformer with Multi-Gate Mixture-of-Experts for Joint
+Vietnamese Summarization and Keyphrase Generation*.
+
+## Description
+
 TransMTL is a compact (29.2 M parameters) Transformer that produces a summary and a list of keyphrases for a
 Vietnamese news article with a single model, without an external pretrained language model. It is trained in
 two stages:
@@ -15,7 +20,47 @@ Main model (`SinhTK_CQK_GSG2_FTMT`), test set, mean ± SD over seeds 41, 42 and 
 |---|---|---|
 | 0.2101 ± 0.0009 | 0.3766 ± 0.0046 | 0.2934 ± 0.0026 |
 
-## Repository layout
+Contents: [Dataset information](#dataset-information) · [Code information](#code-information) ·
+[Requirements and installation](#requirements-and-installation) · [Usage instructions](#usage-instructions) ·
+[Experiments](#experiments) · [Baselines](#baselines) · [Methodology](#methodology) ·
+[Reproducibility notes](#reproducibility-notes) · [Glossary](#glossary-of-vietnamese-identifiers) ·
+[Citation](#citation) · [License and contributing](#license-and-contributing)
+
+## Dataset information
+
+**Download:** [Google Drive folder with the data of the paper](https://drive.google.com/drive/folders/1crU4gcElwFOpH0EFTAT-8VbaEEbtGVMd?usp=sharing)
+(commands in [Data and other resources](#data-and-other-resources)).
+
+The corpus contains 32 521 Vietnamese news articles collected by the authors from two online newspapers, VnExpress
+(vnexpress.net) and Báo Tin tức (baotintuc.vn). Each article has a summary and keyphrases written by the editors.
+
+| File on Google Drive | Articles | Use |
+|---|---:|---|
+| `data_split/train.csv` | 19 513 | training and self-pretraining |
+| `data_split/val.csv` | 6 504 | validation |
+| `data_split/test.csv` | 6 504 | test |
+| `data_split/trainval.csv` | 26 017 | training + validation (not needed to run the model) |
+| `VN-News-Full.csv` | 32 521 | whole corpus before the split (not needed to run the model) |
+
+The files are UTF-8 CSV files with one article per row:
+
+| Column | Content |
+|---|---|
+| `article_id` | article identifier, for example `art_000123` |
+| `content` | article text (model input) |
+| `summary` | reference summary |
+| `cleaned_keywords` | reference keyphrases, separated by commas |
+| `title`, `topic`, `publish_time` | title, topic labels and publication time; used only by some analysis scripts |
+| `keywords`, `keywords_list`, `removed_keywords` | earlier stages of the keyphrase cleaning; not used |
+
+Topic labels: `con_nguoi` people, `khoa_hoc` science, `kinh_te` economy, `giao_duc` education, `chinh_tri` politics,
+`y_te` health, `moi_truong` environment. `splits/` lists the article IDs of each split and the SHA-256 checksums of
+the split files.
+
+**Terms of use.** The article texts are copyrighted by the newspapers. The data are provided for research and for
+checking the results of the paper, and may not be redistributed.
+
+## Code information
 
 ```
 transmtl/                   model package (all code needed to train and evaluate the model)
@@ -35,6 +80,7 @@ transmtl/                   model package (all code needed to train and evaluate
 experiments/                scripts that produce the analyses in the paper
   revision/                 additional analyses requested during peer review
   english/                  English experiment: CNN/DailyMail (summaries) + KPTimes (keyphrases)
+  seke/                     SEKE baseline (Martinc et al., 2025) on both languages
 tokenizer/                  byte-level BPE tokenizer (40 000 tokens) used by every model
 splits/                     article IDs of the train / validation / test splits and SHA-256 checksums of the split files
 requirements.txt
@@ -43,12 +89,12 @@ requirements.txt
 Folders created when you run the code: `data/` (your data), `Results_Score/data_fkd/` (checkpoints, predictions,
 result files) and `logs/data_fkd/` (logs).
 
-## 1. Installation
+## Requirements and installation
 
-Tested with Python 3.10, PyTorch 2.8.0, CUDA 12.8 on Linux.
+Tested with Python 3.10, PyTorch 2.8.0 and CUDA 12.8 on Linux. The package versions are pinned in `requirements.txt`.
 
 ```bash
-git clone <repository-url> TransMTL && cd TransMTL
+git clone https://github.com/ductrunglyn/DTK-TransMTL-2025.git TransMTL && cd TransMTL
 conda create -n transmtl python=3.10 -y
 conda activate transmtl
 pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu128   # pick the build for your CUDA
@@ -59,28 +105,36 @@ Hardware: one NVIDIA GPU with at least 16 GB of memory (batch size 24). On an RT
 about 45 min for self-pretraining and about 5 h for multi-task training in FP32. Setting `V3_BF16=1` uses BF16
 autocast with TF32, which is about 1.9× faster on that GPU.
 
-## 2. Data
+### Data and other resources
 
-Put the following files in `data/` and `word_embedding_pretrain/` (or point the environment variables in
-`transmtl/paths.py` elsewhere):
+The code expects these files (or point the environment variables below elsewhere):
 
 ```
 data/
-  split/train.csv  split/val.csv  split/test.csv     19 513 / 6 504 / 6 504 articles
+  split/train.csv  split/val.csv  split/test.csv      the fixed split
   vietnamese_synonyms.json                            synonym groups
 word_embedding_pretrain/
   cc.vi.300.bin                                       fastText Vietnamese vectors
 ```
 
-- **Split files.** CSV with at least the columns `article_id`, `content` (article text), `summary` (reference
-  summary) and `cleaned_keywords` (reference keyphrases, comma-separated). `title`, `topic` and `publish_time`
-  are used only by some analysis scripts. The corpus is described in the paper; obtain it as stated in the
-  paper's data availability section.
+- **Split files.** Download the Google Drive folder, move the files and compare them with the published checksums:
+  ```bash
+  pip install gdown
+  gdown --folder "https://drive.google.com/drive/folders/1crU4gcElwFOpH0EFTAT-8VbaEEbtGVMd?usp=sharing"
+  mkdir -p data/split
+  mv "Data VN-News/data_split/"*.csv data/split/
+  (cd data/split && sha256sum -c ../../splits/SHA256SUMS)
+  ```
+  The last command must print `OK` for the three files. If `gdown` is refused by Google Drive, download the folder in a
+  browser. To use your own data, create the three files with the columns `article_id`, `content`, `summary` and
+  `cleaned_keywords`.
 - **fastText.** Download and unzip the Common Crawl Vietnamese vectors:
   ```bash
   wget https://dl.fbaipublicfiles.com/fasttext/vectors-crawl/cc.vi.300.bin.gz -P word_embedding_pretrain && gunzip word_embedding_pretrain/cc.vi.300.bin.gz
   ```
-- **Synonyms.** A JSON object `{"head phrase": ["synonym 1", "synonym 2", ...], ...}` (280 groups in the paper).
+- **Synonyms.** A JSON object `{"head phrase": ["synonym 1", "synonym 2", ...], ...}`. The file used in the paper
+  (280 groups) is not part of this repository. Without it the program prints a warning and continues without synonym
+  alignment, which is the "w/o Synonym" configuration of the ablation study.
 - **Tokenizer.** Already included in `tokenizer/`. Do not retrain it, or checkpoints will not match.
 
 Environment variables (all optional):
@@ -93,12 +147,14 @@ Environment variables (all optional):
 | `V3_SYN_PATH` | `data/vietnamese_synonyms.json` | synonym file used for training |
 | `TRANSMTL_RUNS_DIR` | `Results_Score/data_fkd` | checkpoints, predictions and result files |
 | `TRANSMTL_LOGS_DIR` | `logs/data_fkd` | logs written by `run_pipeline` |
-| `TRANSMTL_BASELINES_DIR` | `../2025-ICTA-Single_Task/single_task` | single-task baselines (optional, see §5) |
+| `TRANSMTL_BASELINES_DIR` | `../2025-ICTA-Single_Task/single_task` | single-task baselines (optional, see [Baselines](#baselines)) |
 | `V3_SEED` | `42` | random seed (set by `run_pipeline --seed`) |
 | `V3_BF16` | unset | `1` = BF16 autocast + TF32 (faster; FP32 if unset) |
 | `V3_DEVICE` | `cuda` | torch device |
 
-## 3. Reproduce the main model
+## Usage instructions
+
+### Reproduce the main model
 
 Run every command from the repository root.
 
@@ -136,7 +192,7 @@ checkpoint), `--pretrain-args` / `--train-args` (extra flags for stage 1 / stage
 | `<name>_test_fkd_bau_cum_results.json` | **final numbers**: keyphrase voting, `tom_tat_ROUGE-L`, `tu_khoa` (F1), `Combined` |
 | `du_doan/<name>_test_fkd*.pkl` | per-article predictions |
 
-### Running the steps one by one
+### Run the steps one by one
 
 These are exactly the commands that `run_pipeline` executes for the main model:
 
@@ -157,7 +213,7 @@ python -m transmtl.select_summary_decoding --name SinhTK_CQK_GSG2_FTMT
 python -m transmtl.keyword_voting --name SinhTK_CQK_GSG2_FTMT --beams 4,8
 ```
 
-## 4. Experiments
+## Experiments
 
 Every variant reuses the main recipe and changes one factor. Pass `--seed 41` / `--seed 43` and a name ending in
 `_S41` / `_S43` for the other seeds. Variants that change stage 1 retrain it; the others reuse the main model's
@@ -288,14 +344,33 @@ python experiments/english/compare_en.py              # table + paired bootstrap
 Outputs go to `Results_Score/english/` and logs to `logs/english/`. BF16 autocast is on by default in
 `run_english.py` (`V3_BF16=0` for FP32).
 
-## 5. Baselines
+## Baselines
 
 The single-task baselines (T5-small, ViT5, BARTpho, mT5, PhoBERT, BiLSTM, TextRank, LexRank, Qwen3) live in a
 separate repository. `transmtl` itself does not need them: if `TRANSMTL_BASELINES_DIR` does not exist, the
 scoring steps skip the comparison against the baselines. Scripts in `experiments/` that compare against the
 baselines need that folder.
 
-## 6. Reproducibility notes
+## Methodology
+
+1. **Data.** The corpus is split once into training, validation and test sets (60/20/20). Texts are tokenised with a
+   byte-level BPE vocabulary of 40 000 tokens; articles are cut to 512 tokens and summaries to 128.
+2. **Embeddings.** Every BPE token is decoded to real text and initialised with its fastText vector (300 dimensions).
+   Tokens of the same synonym group receive the mean vector of the group.
+3. **Model.** A shared Transformer encoder (4 layers, 6 heads) is followed by an MMoE layer with 4 experts and one gate
+   per task, computed for every token. Two pointer-generator decoders produce the summary and the keyphrase sequence
+   (`phrase 1 <sep> phrase 2 ...`, present phrases first). A BIOES/CRF head serves as an auxiliary loss.
+4. **Self-pretraining.** The model learns to generate key sentences removed from the training articles (gap-sentence
+   generation). No external model, corpus or label is used.
+5. **Multi-task training.** The gradient norms of the two tasks are balanced on the shared parameters, conflicts are
+   removed with PCGrad and the task weights are learned. The checkpoint is chosen on the validation set.
+6. **Decoding.** Summaries are generated by beam search. Keyphrases are obtained by voting over beam hypotheses. All
+   decoding settings are chosen on the validation set, and the test set is scored once.
+7. **Evaluation.** Summaries: ROUGE-1/2/L with a Vietnamese syllable tokenizer. Keyphrases: micro precision, recall and
+   F1, with separate scores for present and absent keyphrases. Systems are compared with a paired bootstrap over
+   articles (2 000 resamples), and the main results are reported over three seeds.
+
+## Reproducibility notes
 
 - A run is repeatable for a given seed on the same machine. A different GPU, or BF16 instead of FP32, changes
   the scores slightly; compare variants against a main run trained on the same machine and precision.
@@ -303,3 +378,60 @@ baselines need that folder.
   or an RTX 4080 SUPER.
 - `config.py` holds the default hyper-parameters. The `V3_*` environment variables override them for a whole
   run (stage 1, stage 2 and scoring all read the same values).
+
+## Glossary of Vietnamese identifiers
+
+Comments, messages and documentation are in English. Some variable names, result-file names and JSON keys are still
+Vietnamese words without accents, because they are shared by the saved checkpoints, result files and analysis scripts.
+The prompts of the LLM judge and the human-evaluation sheets are Vietnamese because they were used in that form.
+
+| Identifier | Meaning |
+|---|---|
+| `tom_tat`, `tu_khoa`, `cum`, `bai` | summary, keyphrases, phrase, article |
+| `du_doan`, `vang`, `ket_qua` | prediction, gold reference, results |
+| `co_trong_bai`, `vang_mat` | present in the article, absent from the article |
+| `cham`, `nap`, `giai_ma`, `sinh` | score, load, decode, generate |
+| `bau_cum`, `bo_phieu`, `giu_dau` | phrase voting, voting, keep the top hypothesis |
+| `chon`, `cach`, `diem`, `tong` | selected, method, normalised score, total |
+| `cau_hinh`, `kien_truc`, `hau_to` | configuration, architecture, file suffix |
+| `khoi_tao_tu`, `sua_fasttext`, `buoc_trong_so` | initialise from, decoded fastText look-up, weight tying |
+| `can_bang_grad`, `trong_so_lop`, `giai_ma_am_tiet` | gradient balancing, class weights, syllable-level decoding |
+| `lam_muot`, `bo_tu_enc`, `bo_tu_dec` | label smoothing, word dropout of the encoder / decoder input |
+| `chi_tac_vu`, `khong_mmoe`, `khong_syn`, `khong_pcgrad` | single task only, without MMoE / synonyms / PCGrad |
+| `dong_nghia`, `chuyen_gia`, `cong` | synonym, expert, gate |
+| `phan_bien`, `cat_bo`, `do_ben`, `do_tre` | peer review, ablation, robustness, latency |
+| `hieu`, `KTC`, `TB`, `so_bai`, `ty_le` | difference, confidence interval, mean, number of articles, rate |
+| `TienHL_*`, `SinhTK_CQK_GSG2_FTMT` | self-pretraining checkpoint, run name of the main model |
+| `V4_ChiTomTat`, `V4_ChiTuKhoa`, `V4_KhongTienHL` | summary-only, keyphrase-only, without self-pretraining |
+| `đa nhiệm`, `chỉ tóm tắt`, `chỉ từ khoá` | multi-task, summary only, keyphrases only (system names) |
+| `Tóm tắt vàng (biên tập viên)` | reference summary written by the editor |
+| `Đúng nguồn`, `Bao quát`, `Mạch lạc`, `Không dư thừa` | faithfulness, coverage, coherence, non-redundancy |
+| `Có lỗi sự kiện`, `Loại lỗi`, `có` / `không` | factual error, error type, yes / no |
+
+Vietnamese names of command-line options (such as `--ten` for `--name`) are kept as aliases of the English ones.
+
+## Citation
+
+The paper is under review. Until it is published, please cite the manuscript and this repository:
+
+```bibtex
+@unpublished{dinh2026transmtl,
+  title  = {TransMTL: A Lightweight Multi-Task Transformer with Multi-Gate Mixture-of-Experts for Joint
+            Vietnamese Summarization and Keyphrase Generation},
+  author = {Dinh, Thu Khanh and Hoang, Duc Trung and Vu, Duc Thi and Le, Hoang Son},
+  year   = {2026},
+  note   = {Manuscript under review. Code: https://github.com/ductrunglyn/DTK-TransMTL-2025}
+}
+```
+
+`experiments/seke/seke_orig/` contains code of [SEKE](https://github.com/matejMartinc/SEKE_keyword_extraction)
+(Martinc et al., Findings of EMNLP 2025); see its `PATCHES.md` for the changes.
+
+## License and contributing
+
+- **Code.** No license has been chosen yet. Until a `LICENSE` file is added, all rights are reserved by the authors;
+  please contact them before reusing the code. `experiments/seke/seke_orig/` keeps its own MIT licence.
+- **Data.** See the terms of use in [Dataset information](#dataset-information).
+- **Contributing.** Report problems and suggestions in the
+  [issue tracker](https://github.com/ductrunglyn/DTK-TransMTL-2025/issues). For a pull request, describe the change and
+  keep code comments and messages in English.

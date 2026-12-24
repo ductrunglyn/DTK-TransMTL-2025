@@ -1,5 +1,8 @@
-"""R1.11 / R3.4 / R3.5 — bootstrap ghep cap (2 000 lan, seed 42) giua TransMTL v4 va baseline co tien huan luyen / LLM,
-va doi chung da nhiem - don nhiem trong nhom mT5. Ra Results_Score/phan_bien/SO_SANH_PTR_S42.json"""
+"""R1.11 / R3.4 / R3.5 - paired bootstrap (2,000 resamples, seed 42) between TransMTL and the pretrained and LLM
+baselines, and between multi-task and single-task mT5. The labels "đa nhiệm" (multi-task), "chỉ tóm tắt" (summary
+only) and "chỉ từ khoá" (keyphrases only) are keys of the result files.
+Output: Results_Score/phan_bien/SO_SANH_PTR_S42.json
+"""
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..")))  # repo root
 from transmtl import paths
 import ast, json, pickle, sys, numpy as np

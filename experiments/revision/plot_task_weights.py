@@ -32,7 +32,7 @@ def doc_log(path):
         m = re.search(r"Auto-balancing weights: Sum ~ ([\d.]+), Key ~ ([\d.]+)", line)
         if m:
             ep["w_sum"], ep["w_key"] = float(m[1]), float(m[2])
-        m = re.search(r"\|grad tom tat\| / \|grad tu khoa\|.*: ([\d.]+)", line)
+        m = re.search(r"\|(?:grad tom tat|summary grad)\| / \|(?:grad tu khoa|keyphrase grad)\|.*: ([\d.]+)", line)
         if m:
             ep["grad_ratio"] = float(m[1])
         m = re.search(r"Val Score ([\d.]+)", line)

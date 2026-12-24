@@ -1,4 +1,3 @@
-# evaluation.py
 import re
 import unicodedata
 import numpy as np
@@ -8,33 +7,22 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-# --------------------------------------------------------------------------- #
-#  Bo tach tu cho ROUGE tieng Viet — sua 2026-11-18, chep tu TransMTL_FKD      #
-#  (souce_code/transmtl/evaluation.py, ban sua P1 ngay 2026-10-08).           #
-#                                                                              #
-#  LOI DA SUA. Bo tach mac dinh cua rouge_score ha chu thuong roi thay MOI ky  #
-#  tu ngoai [a-z0-9] bang khoang trang. Chu co dau bi xoa:                     #
-#      "Học sinh ôn thi"  ->  ['h', 'c', 'sinh', 'n', 'thi']                   #
-#  Cac manh mot chu cai khop nhau giua gan nhu moi cap van ban, nen diem bi    #
-#  thoi phong. Moi so ROUGE trong Results_Score/truoc_sua_danh_gia/ deu tinh   #
-#  tren cac manh ASCII nay.                                                    #
-#                                                                              #
-#  Cach tach moi: chuan hoa Unicode NFC, ha chu thuong, lay cac day ky tu      #
-#  chu-so (\w+, co dau). Dau cau bi bo.                                        #
-#                                                                              #
-#  MOI cho tinh ROUGE phai goi tao_rouge_scorer(), khong goi                   #
-#  rouge_scorer.RougeScorer() truc tiep.                                       #
-# --------------------------------------------------------------------------- #
+# Tokenizer for Vietnamese ROUGE.
+#
+# The default rouge_score tokenizer replaces every character outside [a-z0-9] by a space, so accented
+# Vietnamese letters are lost ("Học sinh ôn thi" -> ['h', 'c', 'sinh', 'n', 'thi']) and the score is
+# inflated by one-letter fragments. Here the text is NFC-normalised, lower-cased and split into runs of
+# letters and digits (\w+). All ROUGE scores must go through tao_rouge_scorer().
 _TU_RE = re.compile(r"\w+", flags=re.UNICODE)
 
 
 def tach_am_tiet(text: str) -> List[str]:
-    """Tach van ban tieng Viet thanh am tiet: NFC, chu thuong, bo dau cau."""
+    """Split Vietnamese text into syllables: NFC, lower case, punctuation removed."""
     return _TU_RE.findall(unicodedata.normalize("NFC", str(text).lower()))
 
 
 class TachAmTietTiengViet:
-    """Bo tach dua vao rouge_scorer.RougeScorer(tokenizer=...)."""
+    """Tokenizer object for rouge_scorer.RougeScorer(tokenizer=...)."""
 
     def tokenize(self, text):
         return tach_am_tiet(text)
@@ -59,10 +47,8 @@ def unique_preserve_order(seq: List[str]) -> List[str]:
     return out
 
 def token_labels_to_keyphrases(decoded_seq: List[int], token_words: List[str]):
-    """
-    Convert numeric BIOES sequence + token words -> list of keyphrase strings
-    decoded_seq: list[int] tags (0..4)
-    token_words: list[str] words aligned
+    """Convert a BIOES tag sequence and its aligned words into a list of keyphrase strings.
+    decoded_seq: list[int] of tags (0..4); token_words: list[str].
     """
     L = min(len(decoded_seq), len(token_words))
     kws = []
@@ -90,7 +76,7 @@ def token_labels_to_keyphrases(decoded_seq: List[int], token_words: List[str]):
             cur = []
             i = j+1
             continue
-        # O or I/E unexpected handling
+        # O, or an I/E tag outside a phrase
         i += 1
     kws = [normalize_phrase(k) for k in kws if k.strip()]
     return unique_preserve_order(kws)
@@ -113,10 +99,7 @@ def evaluate_keyphrase_lists(predictions: List[List[str]], groundtruth: List[Lis
     return {"Precision": precision, "Recall": recall, "F1-score": f1}
 
 def evaluate_summaries(preds: List[str], refs: List[str]):
-    """
-    Compute mean ROUGE1,2,3,L (f-measure) across lists of strings.
-    """
-    # Bo tach am tiet tieng Viet (sua 18/11) — xem tao_rouge_scorer o dau tep.
+    """Mean F-measure of ROUGE-1, 2, 3 and L over two lists of strings."""
     scorer = tao_rouge_scorer(["rouge1", "rouge2", "rouge3", "rougeL"])
     r1, r2, r3, rl = [], [], [], []
     for p, r in zip(preds, refs):
@@ -133,16 +116,13 @@ def evaluate_summaries(preds: List[str], refs: List[str]):
     }
 
 
-# ---------------------------------------------------------------------------
-# THEM 18/11/2026 — chep tu TransMTL_FKD (qua single_task/danh_gia.py): novel n-gram,
-# Key-F1 micro + macro + tach cum co trong bai / vang mat. Dung khi chay tren data_split.
-# ---------------------------------------------------------------------------
+# Novel n-grams, keyphrase F1 (micro and macro), and present/absent keyphrases
 def _ngrams(tokens, n):
     return {tuple(tokens[i:i + n]) for i in range(len(tokens) - n + 1)}
 
 
 def novel_ngram_ratio(pred_text: str, source_text: str, n: int = 2) -> float:
-    """Ty le n-gram cua ban tom tat KHONG xuat hien trong van ban nguon (FKD, B4 muc 2)."""
+    """Share of the n-grams of the summary that do not occur in the source article."""
     p = tach_am_tiet(pred_text)
     s = tach_am_tiet(source_text)
     if len(p) < n:
@@ -154,17 +134,17 @@ def novel_ngram_ratio(pred_text: str, source_text: str, n: int = 2) -> float:
     return len(gp - gs) / len(gp)
 
 
-
 def tach_tu_xet_co_mat(text: str) -> List[str]:
-    """Token dung de xet mot cum co trong bai hay khong (17/12/2026).
-    Cung bo tach am tiet voi ROUGE: NFC, chu thuong, '_' -> khoang trang, chi giu day chu-so (bo moi dau cau).
-    Ap dung GIONG NHAU cho cum tu khoa va cho van ban bai. Ban cu tach bai theo khoang trang nen dau cau dinh vao
-    tu ("tao." != "tao") va cum co trong bai bi xep nham sang nhom vang mat."""
+    """Tokens used to decide whether a phrase is present in the article.
+    Same syllable tokenizer as ROUGE: NFC, lower case, '_' read as a space, punctuation removed. It is
+    applied in the same way to phrases and articles, so attached punctuation ("tao." and "tao") does not
+    move a present phrase to the absent group.
+    """
     return tach_am_tiet(str(text).replace("_", " "))
 
 
 def _cum_co_trong_bai(cum: str, tu_nguon: List[str]) -> bool:
-    """tu_nguon PHAI la tach_tu_xet_co_mat(van_ban_bai)."""
+    """tu_nguon must be the output of tach_tu_xet_co_mat(article text)."""
     kt = tach_tu_xet_co_mat(cum)
     n = len(kt)
     if n == 0 or n > len(tu_nguon):
@@ -180,7 +160,7 @@ def _prf(khop: int, so_du_doan: int, so_that: int):
 
 
 def evaluate_keyphrase_full(predictions, groundtruth, sources=None):
-    """Chep tu FKD: micro + macro-F1 + tach cum co san / vang mat trong bai."""
+    """Micro F1, macro F1 and separate scores for present and absent keyphrases."""
     assert len(predictions) == len(groundtruth)
     if sources is not None:
         assert len(sources) == len(predictions)

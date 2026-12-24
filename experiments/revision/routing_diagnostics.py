@@ -1,5 +1,6 @@
-"""R1.8 / R3.3 / R3.2 — chan doan dinh tuyen MMoE (cong theo token) cua checkpoint v4 tren TOAN BO test.
-Chi chay encoder + cong (khong sinh). Ra Results_Score/phan_bien/DINH_TUYEN_<TEN>.json"""
+"""R1.8 / R3.2 / R3.3 - routing diagnostics of the token-level MMoE gates on the whole test set (encoder and gates
+only, no generation). Output: Results_Score/phan_bien/DINH_TUYEN_<NAME>.json
+"""
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..")))  # repo root
 from transmtl import paths
 import json, os, sys, math
@@ -35,7 +36,7 @@ with torch.no_grad():
         dong_y += int((gm[0].argmax(-1) == gm[1].argmax(-1)).sum())
         M = 0.5 * (gm[0] + gm[1]); js += float((0.5 * (gm[0] * (gm[0].clamp_min(1e-12) / M.clamp_min(1e-12)).log()).sum(-1)
                                                  + 0.5 * (gm[1] * (gm[1].clamp_min(1e-12) / M.clamp_min(1e-12)).log()).sum(-1)).sum())
-        # nhom token: thuoc cum tu khoa vang (xap xi theo id BPE cua cum) / ngoai
+        # Token groups: inside a gold keyphrase (approximated by its BPE ids) / outside
         b0 = k
         for i in range(src.size(0)):
             ids = set().union(*[ids_cum(p) for p in gold[b0 + i]]) if gold[b0 + i] else set()
@@ -43,7 +44,7 @@ with torch.no_grad():
             for ten_n, mk in (("trong_cum_vang", trong), ("ngoai", mi & ~trong)):
                 nhom[ten_n][0] += g[:, i][:, mk].sum(1).cpu().numpy(); nhom[ten_n][1] += int(mk.sum())
         k += src.size(0)
-        # do tuong dong dau ra chuyen gia (lay mau 2 000 token / lo)
+        # Similarity of the expert outputs (sample of 2,000 tokens per batch)
         hh = h[m][:2000]; o = torch.stack([F.normalize(e(hh), dim=-1) for e in mm.experts])   # (E,n,d)
         cos_cg += torch.einsum("and,bnd->ab", o, o).cpu().numpy() / o.shape[1]
 nb = k / 32

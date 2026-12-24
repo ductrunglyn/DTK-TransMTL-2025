@@ -29,38 +29,38 @@ ap.add_argument("--epochs", type=int, default=cfg.NUM_EPOCHS)
 ap.add_argument("--split-dir", default=paths.SPLIT_DIR)
 ap.add_argument("--out-dir", default=paths.RUNS_DIR)
 ap.add_argument("--patience", "--kien-nhan", dest="kien_nhan", metavar="PATIENCE", type=int, default=15,
-                help="dung som sau N epoch Val Score khong tang (0 = tat, chay du --epochs)")
+                help="early stopping after N epochs without a better Val Score (0 = off, run all --epochs)")
 ap.add_argument("--mtl-extras", "--nang-cap13", dest="nang_cap13", action="store_true",
-                help="bat ca 3 nang cap 19/11: can bang grad + trong so lop/o_bias + giai ma am tiet")
-ap.add_argument("--grad-balance", "--can-bang-grad", dest="can_bang_grad", action="store_true", help="muc 1")
-ap.add_argument("--class-weights", "--trong-so-lop", dest="trong_so_lop", action="store_true", help="muc 2 (loss CE co trong so)")
-ap.add_argument("--syllable-decoding", "--am-tiet", dest="am_tiet", action="store_true", help="muc 3 + chon o_bias tren val khi cham")
-ap.add_argument("--suffix", "--hau-to", dest="hau_to", metavar="SUFFIX", default="test_fkd", help="hau to tep ket qua")
-ap.add_argument("--test-only", "--chi-test", dest="chi_test", action="store_true", help="bo qua huan luyen, chi cham checkpoint co san")
+                help="enable --grad-balance, --class-weights and --syllable-decoding")
+ap.add_argument("--grad-balance", "--can-bang-grad", dest="can_bang_grad", action="store_true", help="balance the gradient norms of the two tasks")
+ap.add_argument("--class-weights", "--trong-so-lop", dest="trong_so_lop", action="store_true", help="class-weighted cross-entropy on the BIOES labels")
+ap.add_argument("--syllable-decoding", "--am-tiet", dest="am_tiet", action="store_true", help="syllable-level phrase decoding; o_bias is chosen on validation")
+ap.add_argument("--suffix", "--hau-to", dest="hau_to", metavar="SUFFIX", default="test_fkd", help="suffix of the result files")
+ap.add_argument("--test-only", "--chi-test", dest="chi_test", action="store_true", help="skip training and score an existing checkpoint")
 ap.add_argument("--train-only", dest="train_only", action="store_true", help="train and save the checkpoint, skip test scoring")
-# THEM 20/11/2026 — nhanh SINH tu khoa + cach huan luyen tu dau (xem keyword_targets.py, scoring.py)
-ap.add_argument("--generate-keywords", "--sinh-tu-khoa", dest="sinh_tu_khoa", action="store_true", help="decoder sinh tu khoa (co chep); CRF giu lam loss phu")
-ap.add_argument("--no-crf", "--khong-crf", dest="khong_crf", action="store_true", help="bo loss phu CRF khi sinh tu khoa")
-ap.add_argument("--tie-weights", "--buoc-trong-so", dest="buoc_trong_so", action="store_true", help="dung chung embedding <-> lop chieu ra")
-ap.add_argument("--peak-lr", "--lr-dinh", dest="lr_dinh", metavar="PEAK_LR", type=float, default=None, help="LR dinh (bat lich warmup + nghich can)")
+# Keyphrase decoder and training from scratch (see keyword_targets.py and scoring.py)
+ap.add_argument("--generate-keywords", "--sinh-tu-khoa", dest="sinh_tu_khoa", action="store_true", help="keyphrase decoder with copying; the CRF is kept as an auxiliary loss")
+ap.add_argument("--no-crf", "--khong-crf", dest="khong_crf", action="store_true", help="drop the auxiliary CRF loss")
+ap.add_argument("--tie-weights", "--buoc-trong-so", dest="buoc_trong_so", action="store_true", help="tie the embedding and the output projections")
+ap.add_argument("--peak-lr", "--lr-dinh", dest="lr_dinh", metavar="PEAK_LR", type=float, default=None, help="peak learning rate (enables warm-up + inverse square-root decay)")
 ap.add_argument("--warmup-steps", "--warmup-buoc", dest="warmup_buoc", metavar="WARMUP_STEPS", type=int, default=4000)
 ap.add_argument("--len-key", type=int, default=64)
 ap.add_argument("--eval-batch", "--batch-cham", dest="batch_cham", metavar="EVAL_BATCH", type=int, default=32)
-# THEM 20/11/2026 — chong qua khop (xem regularization.py); --chong-qua-khop bat ca goi mac dinh
+# Regularisation (see regularization.py); --regularize enables the default set
 ap.add_argument("--regularize", "--chong-qua-khop", dest="chong_qua_khop", action="store_true",
-                help="lam muot 0,1 + word dropout 0,1 (enc/dec) + attention dropout 0,1 + weight decay 0,01 + EMA 0,999")
+                help="label smoothing 0.1, word dropout 0.1 (encoder and decoder), attention dropout 0.1, weight decay 0.01, EMA 0.999")
 ap.add_argument("--label-smoothing", "--lam-muot", dest="lam_muot", metavar="LABEL_SMOOTHING", type=float, default=None)
 ap.add_argument("--attn-dropout", type=float, default=None)
 ap.add_argument("--word-dropout-enc", "--bo-tu-enc", dest="bo_tu_enc", metavar="WORD_DROPOUT_ENC", type=float, default=None)
 ap.add_argument("--word-dropout-dec", "--bo-tu-dec", dest="bo_tu_dec", metavar="WORD_DROPOUT_DEC", type=float, default=None)
 ap.add_argument("--ema", type=float, default=None)
 ap.add_argument("--weight-decay", type=float, default=None)
-ap.add_argument("--init-from", "--khoi-tao-tu", dest="khoi_tao_tu", metavar="INIT_FROM", default=None, help="checkpoint tu tien huan luyen (pretrain.py)")
-# THEM 24/11 (nang cap + cat bo tac vu; mac dinh = nhu cu):
-ap.add_argument("--fixed-fasttext", "--sua-fasttext", dest="sua_fasttext", action="store_true", help="khoi tao nhung: giai ma token BPE ve chu that roi tra fastText/dong nghia")
-ap.add_argument("--token-gates", "--mmoe-token", dest="mmoe_token", action="store_true", help="cong MMoE theo tung token (thay vi ca bai)")
-ap.add_argument("--single-task", "--chi-tac-vu", dest="chi_tac_vu", metavar="SINGLE_TASK", choices=["sum", "key"], default=None, help="cat bo tac vu: chi train tom tat / tu khoa")
-ap.add_argument("--no-pcgrad", "--khong-pcgrad", dest="khong_pcgrad", action="store_true", help="THEM 25/11 (cat bo): bo can bang grad + PCGrad")
+ap.add_argument("--init-from", "--khoi-tao-tu", dest="khoi_tao_tu", metavar="INIT_FROM", default=None, help="checkpoint of the self-pretraining stage (pretrain.py)")
+# Main-model options and ablations
+ap.add_argument("--fixed-fasttext", "--sua-fasttext", dest="sua_fasttext", action="store_true", help="decode BPE tokens to real text before the fastText and synonym look-up")
+ap.add_argument("--token-gates", "--mmoe-token", dest="mmoe_token", action="store_true", help="token-level MMoE gates (instead of article-level)")
+ap.add_argument("--single-task", "--chi-tac-vu", dest="chi_tac_vu", metavar="SINGLE_TASK", choices=["sum", "key"], default=None, help="ablation: train the summary or keyphrase task only")
+ap.add_argument("--no-pcgrad", "--khong-pcgrad", dest="khong_pcgrad", action="store_true", help="ablation: without gradient balancing and PCGrad")
 a = ap.parse_args()
 if a.nang_cap13:
     a.can_bang_grad = a.trong_so_lop = a.am_tiet = True
@@ -71,10 +71,10 @@ for _k, _v in _mac_dinh_cqk.items():
         setattr(a, _k, _v if a.chong_qua_khop else (cfg.WEIGHT_DECAY if _k == "weight_decay" else (None if _k == "ema" else 0.0)))
 
 pretrained_vec_path = paths.FASTTEXT_PATH
-synonym_path = paths.SYNONYM_PATH   # THEM 12/12 (phan bien R3.10): bo dong nghia chi tu train
+synonym_path = paths.SYNONYM_PATH
 os.makedirs(os.path.join(a.out_dir, "du_doan"), exist_ok=True)
 ck = os.path.join(a.out_dir, f"{a.ten}.pt")
-use_mmoe = True if a.mmoe else None          # config.py: None = tat MMoE
+use_mmoe = True if a.mmoe else None  # None = MMoE off
 use_syn = bool(a.syn)
 
 chung = dict(pad_idx=cfg.PAD_IDX, num_layers=cfg.NUM_LAYER, d_model=cfg.D_MODEL, num_heads=cfg.NUM_HEADS,
@@ -88,7 +88,7 @@ chung = dict(pad_idx=cfg.PAD_IDX, num_layers=cfg.NUM_LAYER, d_model=cfg.D_MODEL,
              size_vocab=cfg.SIZE_VOCAB, pretrained_vec_path=pretrained_vec_path)
 print(f"[{a.ten}] MMoE={use_mmoe} Syn={use_syn} epochs={a.epochs} split={a.split_dir}", flush=True)
 
-# THEM 24/11: ghi cau hinh kien truc canh checkpoint -> cac script cham (cham_sinh.nap) dung lai dung kien truc
+# Store the architecture next to the checkpoint; the scoring scripts rebuild the model from this file
 _cfg_path = ck.replace(".pt", "_cau_hinh.json")
 if a.chi_test and os.path.exists(_cfg_path):
     print(f"[{a.ten}] test-only: keep existing {_cfg_path}", flush=True)
@@ -118,7 +118,7 @@ if not a.chi_test:
                 sua_fasttext=a.sua_fasttext, mmoe_cong_token=a.mmoe_token, chi_tac_vu=a.chi_tac_vu, khong_pcgrad=a.khong_pcgrad,
                 can_bang_grad=a.can_bang_grad, trong_so_lop=a.trong_so_lop, giai_ma_am_tiet=a.am_tiet, **chung)
     t_train = time.time() - t0
-    print(f"[{a.ten}] Thoi gian huan luyen: {t_train:.0f} s", flush=True)
+    print(f"[{a.ten}] Training time: {t_train:.0f} s", flush=True)
     json.dump({"training_time_s": t_train, "epochs_toi_da": a.epochs, "kien_nhan_dung_som": a.kien_nhan,
                **dict(train_v2.THONG_TIN_HUAN_LUYEN)},
               open(ck.replace(".pt", "_train_info.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=2)
@@ -154,4 +154,4 @@ d.update({"nang_cap": {"can_bang_grad": a.can_bang_grad, "trong_so_lop": a.trong
           "training_time_s": t_train, "thoi_gian_test_s": t_test, "epochs_toi_da": a.epochs,
           "kien_nhan_dung_som": a.kien_nhan, **dict(train_v2.THONG_TIN_HUAN_LUYEN)})
 json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-print(f"[{a.ten}] XONG -> {p}", flush=True)
+print(f"[{a.ten}] DONE -> {p}", flush=True)

@@ -1,7 +1,8 @@
-# config.py (updated)
+# Model and training hyper-parameters. The values read from V3_* variables (end of file) can be
+# changed without editing this file.
 DEVICE = "cuda"
 
-# model / lengths
+# Model size and sequence lengths
 LEN_IN = 512
 LEN_OUT = 128
 NUM_LAYER = 4
@@ -13,22 +14,21 @@ BATCH_SIZE = 24
 NUM_WORKERS = 4
 NUM_EPOCHS = 100
 
-# learning rates (used in param-groups)
+# Learning rate and optimiser
 LR_BASE = 5e-5   
 WEIGHT_DECAY = 1e-3
 CLIP_NORM = 1.0
 
-# label smoothing for summary cross-entropy (0.0 disables)
+# Label smoothing for the summary cross-entropy (0.0 disables it)
 LABEL_SMOOTHING = 0.15
 
-# Sử dụng từ đồng nghĩa
-SIZE_VOCAB = 40000 # có thể điều chỉnh tùy theo dữ liệu và tài nguyên
-USE_SYNONYM = False # False là không sử dụng
+SIZE_VOCAB = 40000  # BPE vocabulary size
+USE_SYNONYM = False  # synonym synchronisation of the embeddings
 
-# MMoE related defaults (if you use MMoE)
-USE_MMOE = None # None là tắt, True là mở
+# MMoE
+USE_MMOE = None  # None = off, True = on
 MMOE_NUM_EXPERTS = 4
-MMOE_EXPERT_HIDDEN = 1024 # có thể là None
+MMOE_EXPERT_HIDDEN = 1024  # may be None
 MMOE_GATE_HIDDEN = None
 MMOE_DROPOUT = 0.0
 MMOE_USE_RESIDUAL = True
@@ -37,14 +37,14 @@ MMOE_RESIDUAL_SCALE = 1.0
 WARMUP_MMOE_EPOCHS = 2
 MMOE_ENTROPY_LAMBDA = 0.0
 
-# labels for BIOES
+# BIOES labels
 LABELS = {"O": 0, "B": 1, "I": 2, "E": 3, "S": 4}
-IGNORE_INDEX = -100    # DO NOT change to 0! (0==PAD token / O label)
+IGNORE_INDEX = -100  # do not change to 0 (0 is the PAD token and the O label)
 PAD_IDX = 0
 FREEZE_EMBEDDINGS = False
 
-# THEM 30/11/2026 (do ben + seed): GHI DE bang bien moi truong (khong dat = gia tri mac dinh o tren).
-#   Moi script cua mot lan chay (tien huan luyen, train, cham) doc cung config.py -> cung cau hinh.
+# Overrides for the robustness and multi-seed runs. Pretraining, training and scoring all read this
+# file, so one set of V3_* variables gives the whole run the same configuration.
 import os as _os
 NUM_LAYER = int(_os.environ.get("V3_NUM_LAYER", NUM_LAYER))
 NUM_HEADS = int(_os.environ.get("V3_NUM_HEADS", NUM_HEADS))

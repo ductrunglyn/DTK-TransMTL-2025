@@ -1,6 +1,5 @@
-# TransMTL.py
 import math
-import os  # THEM 06/12 (phan bien)
+import os
 import numpy as np
 import torch
 import torch.nn as nn
@@ -49,7 +48,7 @@ class MultiHeadAttention(nn.Module):
         self.Wk = nn.Linear(d_model, d_model)
         self.Wv = nn.Linear(d_model, d_model)
         self.out = nn.Linear(d_model, d_model)
-        self.attn_drop_p = 0.0   # THEM 20/11: dropout tren trong so attention (khong co tham so)
+        self.attn_drop_p = 0.0  # dropout on the attention weights (no parameters)
 
     def split_heads(self, x):
         B, L, D = x.size()
@@ -64,11 +63,11 @@ class MultiHeadAttention(nn.Module):
         if mask is not None:
             scores = scores.masked_fill(mask == 1, -1e9)
         attn = F.softmax(scores, dim=-1)          # (B, heads, T_q, T_k)
-        # THEM 20/11: dropout attention chi khi tron V; tra ve attn KHONG dropout cho co che chep
+        # Dropout only when mixing V; the attention returned to the copy mechanism is not dropped
         attn_v = F.dropout(attn, p=self.attn_drop_p, training=self.training) if self.attn_drop_p > 0 else attn
         out = torch.matmul(attn_v, V)
         out = out.transpose(1, 2).contiguous().view(B, -1, self.d_model)
-        return self.out(out), attn                # trả về attn để copy mechanism dùng
+        return self.out(out), attn  # attn is used by the copy mechanism
 
 
 class FeedForward(nn.Module):
@@ -78,7 +77,6 @@ class FeedForward(nn.Module):
         self.fc2 = nn.Linear(dff, d_model)
 
     def forward(self, x):
-        # FIX 5: F.relu → F.gelu — giảm dead-neuron, cải thiện hội tụ decoder
         return self.fc2(F.gelu(self.fc1(x)))
 
 
@@ -133,7 +131,7 @@ class DecoderLayer(nn.Module):
         attn1 = self.drop1(attn1) if training else attn1
         out1 = self.ln1(x + attn1)
 
-        # FIX 4: lưu cross-attention weights để dùng trong copy mechanism
+        # Keep the cross-attention weights for the copy mechanism
         attn2, cross_attn_w = self.mha2(out1, enc_out, enc_out, padding_mask)
         # cross_attn_w: (B, num_heads, T_dec, T_enc)
         attn2 = self.drop2(attn2) if training else attn2
@@ -161,17 +159,15 @@ class Decoder_Sum(nn.Module):
         last_cross_attn = None
         for layer in self.layers:
             out, cross_attn = layer(out, enc_out, training, look_ahead_mask, padding_mask)
-            last_cross_attn = cross_attn  # giữ cross-attn của layer cuối
+            last_cross_attn = cross_attn  # cross-attention of the last layer
         out = self.ln_final(out)
-        # FIX 4: trả về (dec_out, cross_attn_last_layer: B, T_dec, T_enc)
         return out, last_cross_attn
 
 
-# ----------------- Copy Gate (FIX 4) -----------------
+# ----------------- Copy gate -----------------
 class CopyGate(nn.Module):
-    """
-    Tính p_gen: xác suất generate từ vocabulary (vs copy từ source).
-    Input: concat[dec_hidden; context; input_emb] → sigmoid → (B, T, 1).
+    """p_gen: probability of generating from the vocabulary (as opposed to copying from the source).
+    Input: concat[dec_hidden; context; input_emb] -> sigmoid -> (B, T, 1).
     """
     def __init__(self, d_model):
         super().__init__()
@@ -190,8 +186,8 @@ class MMoE(nn.Module):
                  gate_temperature=1.0, residual_scale=0.1, cong_token=False):
         super().__init__()
         self.num_tasks = num_tasks
-        # THEM 24/11: cong_token=True -> cong chon chuyen gia RIENG CHO TUNG TOKEN (dau vao cong = bieu dien token),
-        # thay vi mot cong cho ca bai (dau vao = trung binh bieu dien). Cung so tham so; False = nhu cu.
+        # cong_token=True: a separate expert gate for every token (gate input = token representation) instead
+        # of one gate per article (gate input = mean representation). Same number of parameters.
         self.cong_token = cong_token
         self.gate_temperature = gate_temperature
         self.use_residual = use_residual
@@ -229,7 +225,7 @@ class MMoE(nn.Module):
             if self.cong_token:
                 gate_probs_tok = F.softmax(self.gates[t](x) / self.gate_temperature, dim=-1)     # (B, T, E)
                 gw = gate_probs_tok.unsqueeze(-1)
-                if mask is not None:   # thong ke/entropy: trung binh cong tren cac token that -> (B, E)
+                if mask is not None:  # statistics/entropy: mean gate over the real tokens -> (B, E)
                     gate_probs = (gate_probs_tok * maskf).sum(dim=1) / maskf.sum(dim=1).clamp(min=1.0)
                 else:
                     gate_probs = gate_probs_tok.mean(dim=1)
@@ -253,11 +249,13 @@ class MMoE(nn.Module):
         return task_outputs
 
 
-# ----------------- THEM 06/12 (phan bien R3.3/R3.8): CHIA SE CUNG bang MOT FFN cung ngan sach tham so -----------------
+# ----------------- Hard sharing: one FFN with the parameter budget of MMoE -----------------
 class FFNChiaSe(nn.Module):
-    """Thay MMoE: mot FFN d -> H -> d dung CHUNG cho hai tac vu (khong cong, khong chuyen gia), cung residual va
-    MOT LayerNorm chung. H mac dinh 4 172 -> ~2,51 M tham so ~ MMoE 4 chuyen gia FFN 1 024 + 2 cong + 2 LN.
-    Giao dien nhu MMoE (tra ve [y, y]; cong gia = 1 phan tu) de phan con lai cua mo hinh khong doi."""
+    """Replacement of MMoE: one FFN d -> H -> d shared by both tasks (no gates, no experts), with the same
+    residual connection and one shared LayerNorm. The default H = 4172 gives about 2.51 M parameters, as
+    MMoE with 4 experts of 1024 units, 2 gates and 2 LayerNorms. It returns [y, y] and a dummy gate of one
+    element, so the rest of the model is unchanged.
+    """
     def __init__(self, input_dim, hidden=4172, dropout=0.0, use_residual=True, residual_scale=0.1, num_tasks=2):
         super().__init__()
         self.num_tasks, self.use_residual, self.residual_scale = num_tasks, use_residual, residual_scale
@@ -287,20 +285,18 @@ class TransformerMTL(nn.Module):
         mmoe_dropout=0.0, mmoe_use_residual=True,
         mmoe_gate_temperature=1.0, mmoe_residual_scale=0.1,
         use_mmoe=True,
-        use_copy=True,      # FIX 4: bật copy mechanism
-        # THEM 20/11/2026 (mac dinh tat -> checkpoint cu nap y nhu cu):
-        sinh_tu_khoa=False,   # nhanh SINH tu khoa (decoder + chep), CRF giu lam loss phu
-        buoc_trong_so=False,  # dung chung trong so embedding <-> lop chieu ra (tom tat + tu khoa)
-        max_len_key=64,       # do dai toi da chuoi tu khoa sinh ra (BPE, ke ca <sos>/<eos>)
-        # THEM 20/11/2026 (chong qua khop; 0 = nhu cu):
-        attn_dropout=0.0,     # dropout tren trong so attention
-        bo_tu_enc=0.0,        # word dropout: ti le token dau vao encoder thay bang <unk> (chi khi train)
-        bo_tu_dec=0.0,        # word dropout tren dau vao decoder (teacher forcing) tom tat + tu khoa
-        mmoe_cong_token=False,  # THEM 24/11: cong MMoE theo tung token (False = cong theo ca bai, nhu cu)
+        use_copy=True,  # copy mechanism
+        sinh_tu_khoa=False,  # keyphrase decoder with copying; the CRF is kept as an auxiliary loss
+        buoc_trong_so=False,  # tie the embedding and the output projections (summary + keyphrases)
+        max_len_key=64,  # maximum length of the generated keyphrase sequence (BPE, with <sos>/<eos>)
+        attn_dropout=0.0,  # dropout on the attention weights
+        bo_tu_enc=0.0,  # word dropout: share of encoder input tokens replaced by <unk> (training only)
+        bo_tu_dec=0.0,  # word dropout on the decoder inputs (teacher forcing)
+        mmoe_cong_token=False,  # MMoE gate per token (False = per article)
     ):
         super().__init__()
         if word2idx is None or idx2word is None:
-            raise ValueError("TransformerMTL yêu cầu word2idx và idx2word.")
+            raise ValueError("TransformerMTL requires word2idx and idx2word.")
 
         self.word2idx   = word2idx
         self.idx2word   = idx2word
@@ -334,10 +330,10 @@ class TransformerMTL(nn.Module):
         self.encoder = Encoder(num_layers, d_model, num_heads, dff, max_len_in, dropout)
 
         # 3. MMoE
-        if self.use_mmoe and os.environ.get("V3_FFN_CHIA_SE", "0") == "1":   # THEM 06/12 (phan bien R3.3)
+        if self.use_mmoe and os.environ.get("V3_FFN_CHIA_SE", "0") == "1":
             self.mmoe = FFNChiaSe(d_model, hidden=int(os.environ.get("V3_FFN_HIDDEN", "4172")), dropout=mmoe_dropout,
                                   use_residual=mmoe_use_residual, residual_scale=mmoe_residual_scale)
-            print(f"Model: FFN CHIA SE thay MMoE ({sum(p.numel() for p in self.mmoe.parameters()):,} tham so).")
+            print(f"Model: shared FFN instead of MMoE ({sum(p.numel() for p in self.mmoe.parameters()):,} parameters).")
         elif self.use_mmoe:
             self.mmoe = MMoE(
                 input_dim=d_model, num_experts=mmoe_num_experts,
@@ -348,7 +344,7 @@ class TransformerMTL(nn.Module):
                 residual_scale=mmoe_residual_scale, cong_token=mmoe_cong_token,
             )
             if mmoe_cong_token:
-                print("Model: MMoE cong theo TUNG TOKEN.")
+                print("Model: MMoE with token-level gates.")
         else:
             self.mmoe = None
             print("Model: MMoE DISABLED — direct encoder-decoder.")
@@ -357,7 +353,7 @@ class TransformerMTL(nn.Module):
         self.decoder_sum    = Decoder_Sum(num_layers, d_model, num_heads, dff, max_len_out, dropout)
         self.final_sum_proj = nn.Linear(d_model, self.vocab_size)
 
-        # FIX 4: Copy Gate
+        # Copy gate
         if self.use_copy:
             self.copy_gate = CopyGate(d_model)
             print("Model: Copy mechanism ENABLED.")
@@ -375,14 +371,14 @@ class TransformerMTL(nn.Module):
                     continue
                 nn.init.xavier_uniform_(p)
 
-        # THEM 20/11/2026: nhanh sinh tu khoa (One2Seq: c1 <sep> c2 ... <eos>) + buoc trong so
+        # Keyphrase decoder (One2Seq: c1 <sep> c2 ... <eos>) and weight tying
         self.sinh_tu_khoa = bool(sinh_tu_khoa)
         self.buoc_trong_so = bool(buoc_trong_so)
         self.max_len_key = int(max_len_key)
         self.tk_sep_idx = self.word2idx.get("<sep>", None)
         if self.sinh_tu_khoa:
             if self.tk_sep_idx is None:
-                raise ValueError("sinh_tu_khoa can token <sep> trong tu vung")
+                raise ValueError("sinh_tu_khoa requires the token <sep> in the vocabulary")
             self.decoder_tk = Decoder_Sum(num_layers, d_model, num_heads, dff, max_len_key, dropout)
             self.final_tk_proj = nn.Linear(d_model, self.vocab_size)
             self.copy_gate_tk = CopyGate(d_model) if self.use_copy else None
@@ -403,12 +399,8 @@ class TransformerMTL(nn.Module):
             if self.sinh_tu_khoa:
                 self.final_tk_proj.weight = self.embedding.weight
 
-    # ------------------------------------------------------------------ #
-    #  Helper nội bộ: tính copy-augmented log-probs                      #
-    # ------------------------------------------------------------------ #
     def _apply_copy(self, raw_logits, dec_out, cross_attn, tar_emb_pe, enc_out_sum, src):
-        """
-        Trả về log_probs: (B, T_dec, V) — đã trộn vocab dist và copy dist.
+        """Return log_probs (B, T_dec, V): the mixture of the vocabulary and copy distributions.
         cross_attn: (B, T_dec, T_enc)
         """
         device = raw_logits.device
@@ -417,34 +409,27 @@ class TransformerMTL(nn.Module):
         # Context vector: weighted sum of encoder output
         context = torch.bmm(cross_attn, enc_out_sum)                    # (B, T_dec, d)
 
-        # p_gen
         tar_trunc = tar_emb_pe[:, :T_dec, :]
-        p_gen     = self.copy_gate(dec_out, context, tar_trunc).float() # (B, T_dec, 1); THEM 10/12 (V3_BF16): tron o FP32, no-op khi FP32
+        p_gen     = self.copy_gate(dec_out, context, tar_trunc).float()  # (B, T_dec, 1); mixed in FP32
 
-        # Vocab distribution
-        vocab_probs = torch.softmax(raw_logits.float(), dim=-1)         # (B, T_dec, V); THEM 10/12: .float()
+        vocab_probs = torch.softmax(raw_logits.float(), dim=-1)  # (B, T_dec, V)
 
-        # Copy distribution: scatter cross-attn → vocab space theo src token ids
+        # Copy distribution: scatter the cross-attention to the vocabulary by source token id
         copy_dist   = torch.zeros(B, T_dec, self.vocab_size, device=device)
         src_safe    = src.clamp(0, self.vocab_size - 1)
         src_expand  = src_safe.unsqueeze(1).expand(-1, T_dec, -1)       # (B, T_dec, T_enc)
-        copy_dist.scatter_add_(2, src_expand, cross_attn.float())       # THEM 10/12: .float()
+        copy_dist.scatter_add_(2, src_expand, cross_attn.float())
 
-        # Kết hợp
+        # Mixture
         final_probs = p_gen * vocab_probs + (1.0 - p_gen) * copy_dist
         return torch.log(final_probs.clamp(min=1e-9))                   # (B, T_dec, V)
 
-    # ------------------------------------------------------------------ #
-    #  Forward                                                            #
-    # ------------------------------------------------------------------ #
-    # ------------------------------------------------------------------ #
-    #  THEM 20/11/2026: tien ich chung cho hai decoder (tom tat / tu khoa) #
-    # ------------------------------------------------------------------ #
+    # Helpers shared by the summary and keyphrase decoders
     def _tron_copy(self, raw_logits, dec_out, cross_attn, tar_emb_pe, enc_out, src, gate):
-        """Nhu _apply_copy nhung nhan cong chep (gate) va encoder cua nhanh tuong ung."""
+        """Same as _apply_copy, with the copy gate and encoder output of the given branch."""
         B, T_dec, _ = raw_logits.size()
         context = torch.bmm(cross_attn, enc_out)
-        p_gen = gate(dec_out, context, tar_emb_pe[:, :T_dec, :]).float()   # THEM 10/12 (V3_BF16): tron o FP32, no-op khi FP32
+        p_gen = gate(dec_out, context, tar_emb_pe[:, :T_dec, :]).float()  # mixed in FP32
         vocab_probs = torch.softmax(raw_logits.float(), dim=-1)
         copy_dist = torch.zeros(B, T_dec, self.vocab_size, device=raw_logits.device)
         src_expand = src.clamp(0, self.vocab_size - 1).unsqueeze(1).expand(-1, T_dec, -1)
@@ -452,8 +437,9 @@ class TransformerMTL(nn.Module):
         return torch.log((p_gen * vocab_probs + (1.0 - p_gen) * copy_dist).clamp(min=1e-9))
 
     def _nhung(self, ids, training, p):
-        """Embedding + word dropout (THEM 20/11): khi train, moi token (tru pad) bi thay bang
-        embedding <unk> voi xac suat p. ids goc giu nguyen cho mask va co che chep."""
+        """Embedding + word dropout: in training, every token except padding is replaced by the <unk> embedding
+        with probability p. The ids themselves are kept for the masks and the copy mechanism.
+        """
         e = self.embedding(ids)
         if training and p > 0:
             m = (torch.rand(ids.shape, device=ids.device) < p) & (ids != self.pad_idx)
@@ -475,7 +461,7 @@ class TransformerMTL(nn.Module):
         return h, h, pm
 
     def _log_prob_buoc(self, nhanh, dec_in, enc, pm, src):
-        """log P(token ke tiep) tai vi tri cuoi cua dec_in: (N, V)."""
+        """log P(next token) at the last position of dec_in: (N, V)."""
         T = dec_in.size(1)
         la = torch.triu(torch.ones(T, T, device=dec_in.device), diagonal=1).bool().unsqueeze(0).unsqueeze(1)
         e = self.pos_encoding(self.embedding(dec_in) * math.sqrt(self.d_model))
@@ -488,7 +474,7 @@ class TransformerMTL(nn.Module):
 
     @torch.no_grad()
     def sinh_tham_lam(self, inp, nhanh="sum", max_len=None):
-        """Greedy cho nhanh 'sum' hoac 'key'. Tra ve list ids (bo <sos>, cat truoc <eos>)."""
+        """Greedy decoding of the 'sum' or 'key' branch. Returns lists of ids (no <sos>, cut before <eos>)."""
         self.eval()
         enc_s, enc_k, pm = self._ma_hoa(inp)
         enc = enc_s if nhanh == "sum" else enc_k
@@ -513,7 +499,7 @@ class TransformerMTL(nn.Module):
 
     @staticmethod
     def _chan_ngram(seq, lp, n, con=None):
-        """Chan n-gram lap: dat log-prob = -1e9 cho token tao lai n-gram da co."""
+        """n-gram blocking: log-prob = -1e9 for tokens that would repeat an existing n-gram."""
         rows = seq.tolist()
         for r, toks in enumerate(rows):
             if con is not None and not con[r]:
@@ -528,10 +514,11 @@ class TransformerMTL(nn.Module):
     @torch.no_grad()
     def sinh_beam(self, inp, nhanh="sum", max_len=None, beam=4, lp=1.0, ngram_block=0, tat_ca=False, min_len=0,
                   tra_diem=False):
-        """Beam search DUNG (sua loi beam cu 20/11/2026): gia thuyet gap <eos> duoc dong lai,
-        cham diem = tong log-prob / (do dai ** lp) voi do dai = so token sinh ra ke ca <eos>,
-        khong noi tiep sau <eos>. tat_ca=True tra ve toi da `beam` gia thuyet tot nhat/bai.
-        tra_diem=True (THEM 21/11, cung tat_ca): moi gia thuyet la (diem chuan hoa, tong log-prob, ids)."""
+        """Beam search. A hypothesis is closed when it generates <eos>; its score is total log-prob / length ** lp,
+        where the length counts all generated tokens including <eos>.
+        tat_ca=True returns up to `beam` best hypotheses per article; with tra_diem=True each hypothesis is
+        (normalised score, total log-prob, ids).
+        """
         self.eval()
         enc_s, enc_k, pm = self._ma_hoa(inp)
         enc = enc_s if nhanh == "sum" else enc_k
@@ -545,7 +532,7 @@ class TransformerMTL(nn.Module):
         eos = self.sep_idx
         for _ in range(max_len - 1):
             lpb = self._log_prob_buoc(nhanh, seq, enc, pmk, srck)
-            if min_len and seq.size(1) - 1 < min_len:   # THEM 21/11: chua du do dai toi thieu -> cam <eos>
+            if min_len and seq.size(1) - 1 < min_len:  # <eos> is not allowed before the minimum length
                 lpb[:, eos] = -1e9
             if ngram_block:
                 self._chan_ngram(seq, lpb, ngram_block, [con[r // K] for r in range(B * K)])
@@ -553,7 +540,7 @@ class TransformerMTL(nn.Module):
             top_d, top_i = tong.topk(2 * K, dim=1)
             b_id = torch.div(top_i, V, rounding_mode="floor"); tok = top_i % V
             la_eos = tok == eos
-            # dong gia thuyet: <eos> nam trong K ung vien dau
+            # Close a hypothesis when <eos> is among the K best candidates
             for b, r in (la_eos[:, :K] & (top_d[:, :K] > -1e8)).nonzero().tolist():
                 if not con[b]:
                     continue
@@ -572,7 +559,7 @@ class TransformerMTL(nn.Module):
         out = []
         for b in range(B):
             ung = list(xong[b])
-            if len(ung) < K:   # het do dai: them cac beam con song
+            if len(ung) < K:  # length limit reached: add the beams that are still open
                 for k in range(K):
                     s = float(diem[b * K + k])
                     if s > -1e8:
@@ -625,9 +612,9 @@ class TransformerMTL(nn.Module):
                     padding_mask=enc_padding_mask,
                 )
                 raw_logits = self.final_sum_proj(dec_out)
-                out["summary_logits"] = raw_logits                  # backward compat / loss fallback
+                out["summary_logits"] = raw_logits  # fallback for the loss
 
-                # FIX 4: trả thêm copy log-probs để train/test dùng NLLLoss
+                # Log-probabilities of the copy mixture, used by NLLLoss
                 if self.use_copy and cross_attn is not None:
                     out["summary_log_probs"] = self._apply_copy(
                         raw_logits, dec_out, cross_attn, tar_emb_pe, enc_out_sum, inp
@@ -638,7 +625,7 @@ class TransformerMTL(nn.Module):
             key_emissions          = self.final_key_proj(enc_out_key)
             out["key_emissions"]   = key_emissions
             mask_crf               = (inp != self.pad_idx).bool().to(device)
-            mask_crf[:, 0]         = True   # chống mảng toàn False
+            mask_crf[:, 0]         = True  # avoid an all-False mask
 
             if labels is not None:
                 if labels.size(1) > key_emissions.size(1):
@@ -646,12 +633,12 @@ class TransformerMTL(nn.Module):
                 labels_safe            = labels.clone()
                 labels_safe[labels_safe < 0] = 0
                 log_likelihood         = self.crf_decoder(
-                    key_emissions.float(), labels_safe, mask=mask_crf, reduction="token_mean"   # THEM 10/12 (V3_BF16): CRF o FP32
+                    key_emissions.float(), labels_safe, mask=mask_crf, reduction="token_mean"  # CRF in FP32
                 )
                 out["key_nll"] = -log_likelihood
 
             if not training:
-                decoded_lists = self.crf_decoder.decode(key_emissions.float(), mask=mask_crf)   # THEM 10/12 (V3_BF16)
+                decoded_lists = self.crf_decoder.decode(key_emissions.float(), mask=mask_crf)
                 max_l         = key_emissions.size(1)
                 padded        = np.zeros((len(decoded_lists), max_l), dtype=int)
                 for i, seq in enumerate(decoded_lists):
@@ -659,7 +646,7 @@ class TransformerMTL(nn.Module):
                         padded[i, :len(seq)] = seq
                 out["key_decoded"] = torch.tensor(padded, device=device)
 
-        # THEM 20/11/2026: nhanh SINH tu khoa (teacher forcing) tren dau ra MMoE cua tac vu tu khoa
+        # Keyphrase decoder (teacher forcing) on the MMoE output of the keyphrase task
         if self.sinh_tu_khoa and tar_key is not None and task in ["key", "both"]:
             _, la_k, _ = create_masks(inp, tar_key, self.pad_idx, device)
             ek = self.pos_encoding(self._nhung(tar_key, training, self.bo_tu_dec) * math.sqrt(self.d_model))
@@ -673,14 +660,11 @@ class TransformerMTL(nn.Module):
 
         return out
 
-    # ------------------------------------------------------------------ #
-    #  Greedy auto-regressive decode — dùng trong validate()             #
-    # ------------------------------------------------------------------ #
+    # Greedy auto-regressive decoding, used by validate()
     @torch.no_grad()
     def greedy_decode_batch(self, inp, max_len=None):
-        """
-        Auto-regressive greedy decode với copy mechanism.
-        Trả về list[list[int]]: token ids đã cắt SOS/EOS/PAD.
+        """Auto-regressive greedy decoding with the copy mechanism.
+        Returns list[list[int]]: token ids without SOS/EOS/PAD.
         """
         if max_len is None:
             max_len = self.max_len_out
@@ -729,7 +713,7 @@ class TransformerMTL(nn.Module):
                 last_emb    = tar_emb_pe[:, -1:, :]
                 p_gen       = self.copy_gate(last_hidden, context, last_emb)  # (B,1,1)
 
-                vocab_probs = torch.softmax(raw_logits.float(), dim=-1)   # THEM 10/12 (V3_BF16): no-op khi FP32
+                vocab_probs = torch.softmax(raw_logits.float(), dim=-1)
                 copy_dist   = torch.zeros(B, 1, self.vocab_size, device=device)
                 src_safe    = inp.clamp(0, self.vocab_size - 1).unsqueeze(1)
                 copy_dist.scatter_add_(2, src_safe, last_cross.float())
@@ -749,23 +733,20 @@ class TransformerMTL(nn.Module):
 
         results = []
         for b in range(B):
-            seq = dec_in[b, 1:].cpu().tolist()                       # bỏ SOS
+            seq = dec_in[b, 1:].cpu().tolist()  # drop SOS
             if self.sep_idx is not None and self.sep_idx in seq:
                 seq = seq[: seq.index(self.sep_idx)]
             results.append(seq)
         return results
 
-    # ------------------------------------------------------------------ #
-    #  Beam Search với copy mechanism                                     #
-    # ------------------------------------------------------------------ #
+    # Beam search with the copy mechanism, used by tester.run_test for models without a keyphrase decoder
     @torch.no_grad()
     def beam_search_generate_batch(self, inp, max_len, beam_size=4, len_penalty=0.6, n_gram_block=3):
-        """Beam Search với N-gram blocking và copy mechanism (FIX 4)."""
+        """Beam search with n-gram blocking and the copy mechanism."""
         self.eval()
         device     = inp.device
         batch_size = inp.size(0)
 
-        # --- Encode ---
         enc_padding_mask = (inp == self.pad_idx).to(device).unsqueeze(1).unsqueeze(2)
         x = self.embedding(inp) * math.sqrt(self.d_model)
         x = self.pos_encoding(x)
@@ -780,7 +761,7 @@ class TransformerMTL(nn.Module):
 
         enc_out_exp      = enc_out_sum.repeat_interleave(beam_size, dim=0)
         enc_pad_mask_exp = enc_padding_mask.repeat_interleave(beam_size, dim=0)
-        src_exp          = inp.repeat_interleave(beam_size, dim=0)   # FIX 4: copy
+        src_exp          = inp.repeat_interleave(beam_size, dim=0)
 
         cls_token     = self.cls_idx if self.cls_idx is not None else 1
         decoder_input = torch.full(
@@ -810,14 +791,13 @@ class TransformerMTL(nn.Module):
             last_hidden = dec_out[:, -1:, :]
             raw_logits  = self.final_sum_proj(last_hidden)           # (B*beam, 1, V)
 
-            # FIX 4: copy trong beam search
             if self.use_copy and cross_attn is not None:
                 last_cross = cross_attn[:, -1:, :]                   # (B*beam, 1, T_enc)
                 context    = torch.bmm(last_cross, enc_out_exp)
                 last_emb   = tar_emb_pe[:, -1:, :]
                 p_gen      = self.copy_gate(last_hidden, context, last_emb)
 
-                vocab_probs = torch.softmax(raw_logits.float(), dim=-1)   # THEM 10/12 (V3_BF16): no-op khi FP32
+                vocab_probs = torch.softmax(raw_logits.float(), dim=-1)
                 Bb = batch_size * beam_size
                 copy_dist = torch.zeros(Bb, 1, self.vocab_size, device=device)
                 src_safe  = src_exp.clamp(0, self.vocab_size - 1).unsqueeze(1)

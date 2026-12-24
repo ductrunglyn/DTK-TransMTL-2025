@@ -1,8 +1,10 @@
-"""R1.4 — số bổ sung cho đánh giá bằng người (3 người chấm), chạy SAU human_eval_analysis.py.
-- KTC 95 % (bootstrap theo BÀI, 2000 lần, seed 42) cho điểm TB từng hệ và cho Krippendorff α.
-- Hiệu số giữa các hệ mạnh; Wilcoxon với hiệu chỉnh Holm trên toàn bộ 6 cặp hệ × 5 chỉ số = 30 phép.
-- Loại lỗi theo hệ; độ nhạy khi bỏ từng người chấm.
-Ra: Results_Score/phan_bien/DANH_GIA_NGUOI_300_BO_SUNG.json"""
+"""R1.4 - additional statistics of the human evaluation (3 annotators); run after human_eval_analysis.py.
+- 95 % CI (bootstrap over articles, 2,000 resamples, seed 42) of the mean scores and of Krippendorff's alpha.
+- Pairwise differences; Wilcoxon tests with Holm correction over 6 system pairs x 5 criteria = 30 tests.
+- Error types per system; sensitivity to leaving out one annotator.
+C, HE and the column names are the headers and system names of the Vietnamese sheets (glossary in README.md).
+Output: Results_Score/phan_bien/DANH_GIA_NGUOI_300_BO_SUNG.json
+"""
 import pandas as pd, numpy as np, json, glob, itertools
 from scipy.stats import wilcoxon
 C = ['Đúng nguồn (1-5)', 'Bao quát (1-5)', 'Mạch lạc (1-5)', 'Không dư thừa (1-5)']; n_ = lambda c: c.split(' (')[0]
@@ -22,7 +24,7 @@ CS = [n_(c) for c in C] + ['Có lỗi sự kiện']
 idx = np.random.RandomState(42).randint(0, 300, (2000, 300))
 
 def alpha(M, K, ordinal):
-    """M: đơn vị × người, giá trị nguyên 0..K-1."""
+    """M: units x annotators, integer values 0..K-1."""
     M = M.astype(int); m = M.shape[1]
     cnt = np.stack([(M == v).sum(1) for v in range(K)], 1).astype(float)
     o = (cnt.T @ cnt - np.diag(cnt.sum(0))) / (m - 1); nc = o.sum(0); n = nc.sum()
@@ -54,7 +56,7 @@ o = np.argsort([x[5] for x in ds]); cur = 0
 for i, t in enumerate(o): cur = max(cur, min(1, ds[t][5] * (len(ds) - i))); ds[t].append(cur)
 for x in ds:
     out['cap'].setdefault(x[0], {})[x[1]] = dict(zip(['hieu', 'lo', 'hi', 'p', 'p_holm'], x[2:])); print(f'{x[0][:55]:55s} {x[1]:15s} {x[2]:+.2f} [{x[3]:+.2f}; {x[4]:+.2f}] p={x[5]:.1e} Holm={x[6]:.1e}')
-print('Loại lỗi: tổng số lượt theo hệ (3 người cộng lại)'); t = sum(LL); print(t); out['loai_loi'] = t.T.to_dict()
+print('Error types: counts per system (sum over the 3 annotators)'); t = sum(LL); print(t); out['loai_loi'] = t.T.to_dict()
 for r in range(R):
-    z = np.delete(A, r, 3).mean(3).mean(0); out['bo_tung_nguoi'][f'bỏ N{r+1}'] = z.tolist(); print(f'bỏ N{r+1}:', np.round(z, 2).tolist())
+    z = np.delete(A, r, 3).mean(3).mean(0); out['bo_tung_nguoi'][f'bỏ N{r+1}'] = z.tolist(); print(f'without N{r+1}:', np.round(z, 2).tolist())
 json.dump(out, open('Results_Score/phan_bien/DANH_GIA_NGUOI_300_BO_SUNG.json', 'w'), ensure_ascii=False, indent=1, default=float)

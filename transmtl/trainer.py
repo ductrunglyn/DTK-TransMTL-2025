@@ -1,4 +1,3 @@
-# trainer.py
 from . import paths
 import math
 import os
@@ -30,29 +29,21 @@ from .utils import (
 logger = logging.getLogger("train_v2")
 logger.setLevel(logging.INFO)
 
-# ============================================================
-#  Cấu hình weight floor
-# ============================================================
+# Lower bound of the summary task weight
 MIN_SUM_WEIGHT  = 0.25
 SUM_LOGIT_FLOOR = math.log(MIN_SUM_WEIGHT / (1.0 - MIN_SUM_WEIGHT))   # ≈ -1.099
 
 
-THONG_TIN_HUAN_LUYEN = {}   # epoch tot nhat / so epoch da chay — train.py ghi vao ket qua
+THONG_TIN_HUAN_LUYEN = {}  # best epoch and number of epochs run; saved by train.py
 
 
 def _param_count(params):
     return sum(p.numel() for p in params if p is not None)
 
 
-# ============================================================
-#  FIX 2: Decode ids → text dùng tokenizer.decode() (BPE-aware)
-# ============================================================
 def _decode_ids_to_text(ids, tokenizer, idx2word, pad_idx, cls_idx, sep_idx):
-    """
-    Ưu tiên tokenizer.decode() để xử lý đúng byte-level BPE prefix (Ġ).
-    Tránh lỗi: "ng" + "ày" → "ng ày" thay vì "ngày".
-    """
-    # SUA 18/11/2026 (giong testing_v2 / FKD): cat tai <eos> dau tien.
+    """Decode ids with tokenizer.decode(), which handles the byte-level BPE prefix (Ġ)."""
+    # Cut at the first <eos>
     ids = list(ids)
     if sep_idx is not None:
         for _k, _v in enumerate(ids):
@@ -76,13 +67,9 @@ def _decode_ids_to_text(ids, tokenizer, idx2word, pad_idx, cls_idx, sep_idx):
     return " ".join(idx2word[i] for i in filtered).strip()
 
 
-# ============================================================
-#  FIX 4: Chọn loss function phù hợp với output của model
-# ============================================================
 def _compute_summary_loss(out, tgt_sum, pad_idx, ignore_index, label_smoothing, device):
-    """
-    Dùng NLLLoss nếu model trả về 'summary_log_probs' (copy mechanism bật).
-    Dùng CrossEntropyLoss nếu chỉ có 'summary_logits' (không có copy).
+    """NLLLoss when the model returns 'summary_log_probs' (copy mechanism on),
+    CrossEntropyLoss when only 'summary_logits' is available.
     """
     log_probs = out.get("summary_log_probs")
     logits    = out.get("summary_logits")
@@ -100,11 +87,8 @@ def _compute_summary_loss(out, tgt_sum, pad_idx, ignore_index, label_smoothing, 
     return torch.tensor(0.0, device=device)
 
 
-# ============================================================
-#  train_one_epoch
-# ============================================================
-# THEM 10/12/2026 (nguoi dung): BF16 tu dong + TF32 khi V3_BF16=1. Mac dinh TAT -> moi lan chay cu KHONG doi.
-# Trong so chinh van FP32 (khong can GradScaler voi BF16); chi forward + loss chay duoi autocast; CRF o FP32.
+# Optional mixed precision: V3_BF16=1 enables BF16 autocast and TF32 (off by default). The weights stay in
+# FP32, so no GradScaler is needed; the CRF always runs in FP32.
 BF16 = os.environ.get("V3_BF16", "0") == "1"
 if BF16:
     torch.backends.cuda.matmul.allow_tf32 = True
@@ -123,15 +107,15 @@ def train_one_epoch(
     avg_key=1.0,
     weight_softmax_temp=1.0,
     use_pcgrad=True,
-    can_bang_grad=False,      # NANG CAP muc 1
-    trong_so_lop=None,        # NANG CAP muc 2 (tensor 5 phan tu) hoac None
-    lich_lr=None,             # THEM 20/11: LambdaLR buoc theo batch (warmup + nghich can) hoac None
-    kem_crf=True,             # THEM 20/11: khi sinh tu khoa, giu CRF (+CE trong so) lam loss phu
-    lam_muot=0.0,             # THEM 20/11 (chong qua khop): label smoothing cho hai decoder sinh
-    ema=None,                 # THEM 20/11 (chong qua khop): CQK.EMA cap nhat sau moi buoc
-    chi_tac_vu=None,          # THEM 24/11 (cat bo TAC VU): "sum" / "key" -> chi lan truyen loss cua MOT tac vu
-    tinh_loss=None,           # THEM 14/12 (phan bien R1.2, tieng Anh): ham(model, batch) -> (L_sum, L_key, ent, n);
-                              #   None = cach tinh loss goc ben duoi (tieng Viet KHONG doi)
+    can_bang_grad=False,  # balance the gradient norms of the two tasks
+    trong_so_lop=None,  # class weights of the auxiliary cross-entropy (tensor of 5) or None
+    lich_lr=None,  # LambdaLR stepped per batch (warm-up + inverse square root) or None
+    kem_crf=True,  # keep the CRF (and weighted CE) as auxiliary losses of the keyphrase decoder
+    lam_muot=0.0,  # label smoothing of both decoders
+    ema=None,  # EMA of the weights, updated after every step
+    chi_tac_vu=None,  # "sum" / "key": back-propagate the loss of ONE task (ablation)
+    tinh_loss=None,  # function(model, batch) -> (L_sum, L_key, ent, n);
+                              # None = the loss computed below
 ):
     model.train()
     thong_ke_ty_le = []
@@ -142,7 +126,7 @@ def train_one_epoch(
     eps    = 1e-8
 
     for batch in train_loader:
-        if tinh_loss is not None:   # THEM 14/12 (R1.2): vd. mot batch tom tat + mot batch tu khoa tu hai kho khac nhau
+        if tinh_loss is not None:  # e.g. one summary batch + one keyphrase batch from two corpora
             with _ac():
                 L_sum, L_key, ent_contrib, n_b = tinh_loss(model, batch)
         else:
@@ -159,11 +143,11 @@ def train_one_epoch(
 
           tgt_sum = ensure_decoder_sos(tgt_sum, model, device)
           dung_crf = (tgt_key is None) or kem_crf
-          with _ac():   # THEM 10/12 (V3_BF16)
+          with _ac():
               out     = model(inp=src, tar=tgt_sum, labels=(labels if dung_crf else None), task="both",
                               training=True, tar_key=tgt_key)
 
-              # FIX 4: tự động chọn CE hoặc NLL tuỳ copy mechanism
+              # CE or NLL, depending on the copy mechanism
               if lam_muot > 0 and out.get("summary_log_probs") is not None:
                   L_sum = CQK.nll_lam_muot(out["summary_log_probs"][:, :-1, :], tgt_sum[:, 1:], pad_idx, ignore_index, lam_muot)
               else:
@@ -174,7 +158,7 @@ def train_one_epoch(
                       L_key = L_key + NC.ce_trong_so(out["key_emissions"], labels, trong_so_lop, ignore_index)
               else:
                   L_key = torch.tensor(0.0, device=device)
-              if tgt_key is not None:   # THEM 20/11: NLL sinh chuoi tu khoa (co chep)
+              if tgt_key is not None:  # NLL of the generated keyphrase sequence
                   _lp = out["key_gen_log_probs"][:, :-1, :].contiguous()
                   if lam_muot > 0:
                       L_key = L_key + CQK.nll_lam_muot(_lp, tgt_key[:, 1:], pad_idx, ignore_index, lam_muot)
@@ -191,7 +175,7 @@ def train_one_epoch(
         norm_L_sum = L_sum / (avg_sum + eps)
         norm_L_key = L_key / (avg_key + eps)
 
-        if chi_tac_vu is not None:   # THEM 24/11: mot tac vu -> grad thuan cua tac vu do (khong can bang/PCGrad/tron)
+        if chi_tac_vu is not None:  # single task: plain gradient of that task
             L_mot = L_sum if chi_tac_vu == "sum" else L_key
             optimizer_model.zero_grad()
             L_mot.backward()
@@ -248,8 +232,7 @@ def train_one_epoch(
                         g_total = gt.clone() if g_total is None else g_total + gt
                     combined.append(None if g_total is None else g_total / float(T))
 
-            # THEM 30/11 (do ben): dieu chuan entropy cong MMoE cung co hieu luc o duong PCGrad (truoc day chi
-            # duong khong PCGrad tru ent_contrib). Chi chay khi lambda > 0 -> mac dinh (lambda = 0) KHONG doi.
+            # The MMoE gate entropy term also has to reach the gradients on the PCGrad path (only when lambda > 0)
             if isinstance(ent_contrib, torch.Tensor) and ent_contrib.requires_grad:
                 _ge = torch.autograd.grad(-ent_contrib, params, allow_unused=True, retain_graph=False)
                 combined = [g if ge is None else (ge if g is None else g + ge) for g, ge in zip(combined, _ge)]
@@ -270,7 +253,7 @@ def train_one_epoch(
                 (w_probs[0] * norm_L_sum.detach() + w_probs[1] * norm_L_key.detach()).backward()
                 optimizer_w.step()
 
-                # FIX 1: Áp sàn tối thiểu — sum weight ≥ MIN_SUM_WEIGHT
+                # Lower bound: summary weight >= MIN_SUM_WEIGHT
                 with torch.no_grad():
                     if (model.weight_logits[0] - model.weight_logits[1]).item() < SUM_LOGIT_FLOOR:
                         model.weight_logits[0] = model.weight_logits[1] + SUM_LOGIT_FLOOR
@@ -318,16 +301,13 @@ def train_one_epoch(
     return sum_batch_loss / n_examples if n_examples > 0 else 0.0, avg_sum, avg_key
 
 
-# ============================================================
-#  validate
-# ============================================================
 def validate(
     model, val_loader, device, pad_idx, ignore_index, label_smoothing,
     idx2word, tokenizer=None, use_fallback_mapper=False,
-    giai_ma_am_tiet=False, gold_val=None,     # NANG CAP muc 3: cum theo am tiet, vang = toan bo cleaned_keywords
-    chi_tac_vu=None,                          # THEM 24/11: diem chon checkpoint chi theo tac vu duoc train
+    giai_ma_am_tiet=False, gold_val=None,  # syllable-level phrases against the full gold list
+    chi_tac_vu=None,  # checkpoint score of the trained task only
 ):
-    sinh_tk = getattr(model, "sinh_tu_khoa", False)   # THEM 20/11: tu khoa = greedy nhanh sinh
+    sinh_tk = getattr(model, "sinh_tu_khoa", False)  # keyphrases = greedy output of the decoder
     if sinh_tk:
         from . import keyword_targets as ST
     model.eval()
@@ -337,7 +317,7 @@ def validate(
     rouge1_scores = []
     all_pred_kws  = []
     all_gold_kws  = []
-    # SUA 18/11/2026: ROUGE tach am tiet tieng Viet (bo mac dinh cua rouge_score xoa chu co dau)
+    # Vietnamese syllable tokenizer for ROUGE
     scorer        = tao_rouge_scorer(["rouge1"])
 
     try:
@@ -362,19 +342,18 @@ def validate(
 
             tgt_sum_sos = ensure_decoder_sos(tgt_sum, model, device)
 
-            # Forward teacher-forced → chỉ để tính LOSS
+            # Teacher-forced forward pass, used for the loss only
             out = model(inp=src, tar=tgt_sum_sos, labels=labels, task="both", training=False, tar_key=tgt_key)
 
-            # FIX 4: dùng _compute_summary_loss (tự chọn CE/NLL)
             loss_s = _compute_summary_loss(out, tgt_sum_sos, pad_idx, ignore_index, label_smoothing, device)
             key_nll = out.get("key_nll", torch.tensor(0.0, device=device))
             loss_k  = key_nll if isinstance(key_nll, torch.Tensor) else torch.tensor(float(key_nll), device=device)
-            if tgt_key is not None:   # THEM 20/11: Val KeyLoss = NLL sinh chuoi tu khoa
+            if tgt_key is not None:  # Val KeyLoss = NLL of the keyphrase sequence
                 _lp = out["key_gen_log_probs"][:, :-1, :].contiguous()
                 loss_k = compute_summary_loss_from_logprobs(_lp, tgt_key[:, 1:1 + _lp.size(1)], pad_idx, ignore_index)
                 tk_sinh = model.sinh_tham_lam(src, "key")
 
-            # FIX 3: Auto-regressive greedy generation để tính ROUGE (không inflate)
+            # Greedy auto-regressive generation for ROUGE (teacher forcing would inflate it)
             gen_ids_list = model.greedy_decode_batch(src, max_len=model.max_len_out)
 
             key_decoded = out.get("key_decoded", None)
@@ -390,7 +369,6 @@ def validate(
                 ]
                 num_words = len(token_words)
 
-                # FIX 2: dùng tokenizer.decode()
                 ref_text = _decode_ids_to_text(
                     tgt_np[i].tolist(), tokenizer, idx2word, pad_idx, model.cls_idx, model.sep_idx
                 )
@@ -448,7 +426,7 @@ def validate(
     key_res = evaluate_keyphrase_lists(all_pred_kws, all_gold_kws)
     kf1 = key_res["F1-score"]
 
-    # FIX 1: ưu tiên summary khi chọn checkpoint
+    # The checkpoint score gives priority to the summary
     val_score = 2.0 * r1 + kf1
     if chi_tac_vu == "sum":
         val_score = 2.0 * r1
@@ -466,9 +444,6 @@ def validate(
     }
 
 
-# ============================================================
-#  train_model
-# ============================================================
 def train_model(
     data_path, save_score_path, pad_idx, label_smoothing, pretrained_vec_path,
     num_layers, d_model, num_heads, dff, len_in, len_out, dropout, freeze_embeddings,
@@ -478,44 +453,43 @@ def train_model(
     num_workers, batch_size, use_mmoe, device, use_synonym, synonym_path, size_vocab,
     split_dir=None, tokenizer_dir=paths.TOKENIZER_DIR,
     early_stop_patience=None,
-    can_bang_grad=False, trong_so_lop=False, giai_ma_am_tiet=False,   # NANG CAP muc 1, 2, 3
-    # THEM 20/11/2026: sinh tu khoa / buoc trong so / lich LR warmup (lr = LR DINH khi warmup_buoc)
+    can_bang_grad=False, trong_so_lop=False, giai_ma_am_tiet=False,
+    # Keyphrase decoder, weight tying and warm-up schedule (lr is the PEAK rate when warmup_buoc is set)
     sinh_tu_khoa=False, buoc_trong_so=False, warmup_buoc=None, kem_crf=True, len_key=64,
-    lr_trong_so=None,   # LR cho weight_logits (None = lr * weight_lr_mult nhu cu); giu nhu cu khi doi lr dinh
-    # THEM 20/11/2026 — chong qua khop (0/None = nhu cu)
+    lr_trong_so=None,  # learning rate of weight_logits (None = lr * weight_lr_mult)
+    # Regularisation (0/None = off)
     lam_muot=0.0, attn_dropout=0.0, bo_tu_enc=0.0, bo_tu_dec=0.0, ema_decay=None,
-    khoi_tao_tu=None,   # THEM 21/11: checkpoint tu tien huan luyen (pretrain.py) de khoi tao
-    # THEM 24/11 (nang cap + cat bo tac vu; mac dinh = nhu cu):
-    sua_fasttext=False,     # khoi tao nhung bang nhung_sua.tao_ma_tran (giai ma token BPE ve chu that)
-    mmoe_cong_token=False,  # cong MMoE theo tung token
-    chi_tac_vu=None,        # "sum" / "key": chi train MOT tac vu
-    khong_pcgrad=False,     # THEM 25/11 (cat bo): bo can bang grad + PCGrad -> tong loss co trong so hoc duoc
-    # THEM 14/12 (phan bien R1.2, tieng Anh; mac dinh None = tieng Viet KHONG doi):
+    khoi_tao_tu=None,  # checkpoint of the self-pretraining stage (pretrain.py)
+    # Main-model options and ablations
+    sua_fasttext=False,  # initialise the embeddings with embeddings.py (BPE tokens decoded to real text)
+    mmoe_cong_token=False,  # token-level MMoE gates
+    chi_tac_vu=None,  # "sum" / "key": train ONE task only
+    khong_pcgrad=False,  # no gradient balancing and no PCGrad: plain loss with learned task weights
+    # Hooks for other corpora (see experiments/english):
     du_lieu_ngoai=None,     # dict: train_loader, vocab_size, pad_idx, word2idx, idx2word, ds (.tokenizer, .labels)
-    ham_validate=None,      # ham(model) -> dict nhu validate() (val_sum_loss, val_key_loss, rouge1, key_f1, val_score)
-    tinh_loss=None,         # ham(model, batch) -> (L_sum, L_key, ent, n), truyen cho train_one_epoch
+    ham_validate=None,  # function(model) -> dict with the keys returned by validate()
+    tinh_loss=None,  # function(model, batch) -> (L_sum, L_key, ent, n), passed to train_one_epoch
 ):
     summary_lr_mult     = 2.0
     crf_lr_mult         = 1.0
-    weight_lr_mult      = 5.0      # FIX 1: giảm từ 10 → 5
+    weight_lr_mult      = 5.0
     weight_update_per_batch = True
     loss_norm_alpha     = 0.99
     weight_softmax_temp = 1.0
     patience            = 5
 
-    seed_everything(int(os.environ.get("V3_SEED", 42)))   # THEM 30/11: seed theo bien moi truong
+    seed_everything(int(os.environ.get("V3_SEED", 42)))
     print(f"Using device: {device}")
 
-    # FIX 2: lấy tokenizer từ dataset object (ds ở vị trí cuối)
     if du_lieu_ngoai is not None:
-        # THEM 14/12 (R1.2): loader va tu vung do script ngoai cung cap (vd. experiments/english)
+        # Loaders and vocabulary supplied by the calling script (e.g. experiments/english)
         train_loader, val_loader = du_lieu_ngoai["train_loader"], None
         vocab, pad_idx = du_lieu_ngoai["vocab_size"], du_lieu_ngoai["pad_idx"]
         word2idx, idx2word, ds = du_lieu_ngoai["word2idx"], du_lieu_ngoai["idx2word"], du_lieu_ngoai["ds"]
         gold_val = None
-        print(f"[du_lieu_ngoai] {du_lieu_ngoai.get('mo_ta', '')} | tokenizer {tokenizer_dir}")
+        print(f"[EXTERNAL DATA] {du_lieu_ngoai.get('mo_ta', '')} | tokenizer {tokenizer_dir}")
     elif split_dir is not None:
-        # THEM 18/11/2026: data_split cua FKD (train/val/test chia san, tokenizer FKD)
+        # Fixed split (train.csv, val.csv, test.csv)
         train_loader, val_loader, _, vocab, pad_idx, word2idx, idx2word, _, ds, ds_va, _ = get_loaders_presplit(
             split_dir, len_in, len_out, num_workers, batch_size,
             tokenizer_dir=tokenizer_dir, vocab_size=size_vocab, min_frequency=3,
@@ -530,18 +504,18 @@ def train_model(
         )
     tokenizer = getattr(ds, "tokenizer", None)
     if tokenizer is None:
-        logger.warning("Dataset không có .tokenizer — ROUGE sẽ dùng fallback ids_to_text.")
+        logger.warning("The dataset has no .tokenizer; ROUGE will use ids_to_text.")
     if sinh_tu_khoa and split_dir is None and du_lieu_ngoai is None:
-        raise ValueError("sinh_tu_khoa can split_dir (vang day du cua tap val)")
+        raise ValueError("sinh_tu_khoa requires split_dir (full gold keyphrases of the validation split)")
     if giai_ma_am_tiet and split_dir is None and du_lieu_ngoai is None:
-        raise ValueError("giai_ma_am_tiet can split_dir (vang day du cua tap val)")
+        raise ValueError("giai_ma_am_tiet requires split_dir (full gold keyphrases of the validation split)")
     ts_lop = None
     if trong_so_lop:
         ts_lop, _dem = NC.tinh_trong_so_lop(ds.labels)
         ts_lop = ts_lop.to(device)
-        print(f"[NANG CAP 2] dem nhan train O/B/I/E/S = {_dem.astype(int).tolist()} -> trong so {ts_lop.tolist()}")
-    print(f"[NANG CAP] can_bang_grad={can_bang_grad} trong_so_lop={bool(trong_so_lop)} giai_ma_am_tiet={giai_ma_am_tiet}")
-    print(f"[SINH TK] sinh_tu_khoa={sinh_tu_khoa} kem_crf={kem_crf} buoc_trong_so={buoc_trong_so} "
+        print(f"[CLASS WEIGHTS] train label counts O/B/I/E/S = {_dem.astype(int).tolist()} -> weights {ts_lop.tolist()}")
+    print(f"[OPTIONS] can_bang_grad={can_bang_grad} trong_so_lop={bool(trong_so_lop)} giai_ma_am_tiet={giai_ma_am_tiet}")
+    print(f"[KEYPHRASE DECODER] sinh_tu_khoa={sinh_tu_khoa} kem_crf={kem_crf} buoc_trong_so={buoc_trong_so} "
           f"warmup_buoc={warmup_buoc} lr={lr} len_key={len_key}")
 
     if sua_fasttext:
@@ -551,7 +525,7 @@ def train_model(
         emb_matrix = load_fasttext_bin_embeddings(
             word2idx, pretrained_vec_path, d_model, pad_idx, use_synonym, synonym_path
         )
-    print(f"[NANG CAP 24/11] sua_fasttext={sua_fasttext} mmoe_cong_token={mmoe_cong_token} chi_tac_vu={chi_tac_vu} khong_pcgrad={khong_pcgrad}")
+    print(f"[OPTIONS] sua_fasttext={sua_fasttext} mmoe_cong_token={mmoe_cong_token} chi_tac_vu={chi_tac_vu} khong_pcgrad={khong_pcgrad}")
 
     print("Initializing TransformerMTL...")
     model = TransformerMTL(
@@ -564,31 +538,31 @@ def train_model(
         mmoe_dropout=mmoe_dropout, mmoe_use_residual=mmoe_use_residual,
         mmoe_gate_temperature=mmoe_gate_temperature,
         mmoe_residual_scale=mmoe_residual_scale, use_mmoe=use_mmoe,
-        use_copy=True,    # FIX 4: bật copy mechanism
+        use_copy=True,
         sinh_tu_khoa=sinh_tu_khoa, buoc_trong_so=buoc_trong_so, max_len_key=len_key,
         attn_dropout=attn_dropout, bo_tu_enc=bo_tu_enc, bo_tu_dec=bo_tu_dec,
         mmoe_cong_token=mmoe_cong_token,
     )
-    print(f"[CHONG QUA KHOP] lam_muot={lam_muot} attn_dropout={attn_dropout} bo_tu_enc={bo_tu_enc} "
+    print(f"[REGULARISATION] lam_muot={lam_muot} attn_dropout={attn_dropout} bo_tu_enc={bo_tu_enc} "
           f"bo_tu_dec={bo_tu_dec} ema_decay={ema_decay} weight_decay={weight_decay}")
     model = model.to(device)
-    print(f"So tham so mo hinh: {sum(p.numel() for p in model.parameters()) / 1e6:.2f} M")
+    print(f"Model parameters: {sum(p.numel() for p in model.parameters()) / 1e6:.2f} M")
     if khoi_tao_tu:
         _st = {k: v for k, v in load_checkpoint_state(khoi_tao_tu, device).items() if k != "weight_logits"}
         _thieu, _thua = model.load_state_dict(_st, strict=False)
-        print(f"[KHOI TAO] tu {khoi_tao_tu}: nap {len(_st) - len(_thua)} tensor | thieu {len(_thieu)} | thua {len(_thua)}")
+        print(f"[INIT] from {khoi_tao_tu}: loaded {len(_st) - len(_thua)} tensors | missing {len(_thieu)} | unexpected {len(_thua)}")
 
-    # FIX 1: khởi tạo bias nhẹ về phía summary
+    # Small initial bias towards the summary task
     weight_logits = nn.Parameter(torch.zeros(2, device=device))
     model.register_parameter("weight_logits", weight_logits)
     with torch.no_grad():
         model.weight_logits.data = torch.tensor([0.2, 0.0], device=device)
-    # THEM 06/12 (phan bien R3.7): V3_TRONG_SO_CO_DINH=1 -> w = 0,5/0,5 CO DINH (khong hoc, khong nudge)
+    # V3_TRONG_SO_CO_DINH=1: task weights fixed at 0.5 / 0.5 (not learned)
     TRONG_SO_CO_DINH = os.environ.get("V3_TRONG_SO_CO_DINH", "0") == "1"
     if TRONG_SO_CO_DINH:
         with torch.no_grad():
             model.weight_logits.data = torch.zeros(2, device=device)
-        print("[PHAN BIEN R3.7] trong so tac vu CO DINH 0,5 / 0,5")
+        print("[TASK WEIGHTS] fixed at 0.5 / 0.5")
 
     crf_params       = list(model.crf_decoder.parameters()) + list(model.final_key_proj.parameters())
     crf_param_ids    = {id(p) for p in crf_params}
@@ -637,8 +611,7 @@ def train_model(
 
     ema = CQK.EMA(model, ema_decay) if ema_decay else None
     if warmup_buoc:
-        # THEM 20/11: warmup tuyen tinh `warmup_buoc` buoc toi LR dinh roi giam theo nghich can bac hai
-        # (cach huan luyen Transformer tu dau); buoc theo batch trong train_one_epoch.
+        # Linear warm-up over warmup_buoc steps to the peak rate, then inverse square-root decay; stepped per batch
         _W = float(warmup_buoc)
         lich_lr = torch.optim.lr_scheduler.LambdaLR(
             optimizer_model, lambda b: min((b + 1) / _W, math.sqrt(_W / (b + 1))))
@@ -654,8 +627,8 @@ def train_model(
     best_val_score     = -1.0
     no_improve_counter = 0
     use_fallback_mapper = False
-    # THEM 19/11/2026: dung som that su (patience cu chi "nudge" trong so roi dem lai, khong dung).
-    # Dem so epoch lien tiep Val Score khong vuot muc tot nhat; None = tat (chay du num_epochs).
+    # Early stopping: number of consecutive epochs without a better Val Score (None = run all num_epochs).
+    # `patience` only controls the nudge of the task weights below.
     so_epoch_khong_tang = 0
     THONG_TIN_HUAN_LUYEN.clear()
 
@@ -683,10 +656,10 @@ def train_model(
             tinh_loss=tinh_loss,
         )
 
-        if ema is not None:   # THEM 20/11: danh gia + luu checkpoint bang trong so EMA
+        if ema is not None:  # evaluate and save the EMA weights
             ema.ap_dung(model)
-        with _ac():   # THEM 10/12 (V3_BF16)
-          if ham_validate is not None:   # THEM 14/12 (R1.2)
+        with _ac():
+          if ham_validate is not None:
             val_res = ham_validate(model)
           else:
             val_res = validate(
@@ -699,7 +672,7 @@ def train_model(
 
         if scheduler is not None:
             scheduler.step(val_res["val_sum_loss"])
-        print(f"LR hien tai (nhom chung): {optimizer_model.param_groups[1]['lr']:.2e}")
+        print(f"Current learning rate (shared group): {optimizer_model.param_groups[1]['lr']:.2e}")
 
         w_print = torch.softmax(
             model.weight_logits.detach() / float(weight_softmax_temp), dim=0
@@ -720,7 +693,7 @@ def train_model(
         print(f"Auto-balancing weights: Sum ~ {w_print[0]:.4f}, Key ~ {w_print[1]:.4f}")
         print(f"Running avg norm: avg_sum={avg_sum:.6f}, avg_key={avg_key:.6f}")
         if can_bang_grad and "ty_le_grad_sum_key_epoch_cuoi" in THONG_TIN_HUAN_LUYEN:
-            print(f"[NANG CAP 1] |grad tom tat| / |grad tu khoa| tren tham so chung (TB epoch, truoc can bang): "
+            print(f"[GRAD RATIO] |summary grad| / |keyphrase grad| on the shared parameters (epoch mean, before balancing): "
                   f"{THONG_TIN_HUAN_LUYEN['ty_le_grad_sum_key_epoch_cuoi']:.1f}")
 
         current_val_score = val_res["val_score"]
@@ -736,7 +709,7 @@ def train_model(
             so_epoch_khong_tang += 1
             no_improve_counter += 1
             if no_improve_counter >= patience and not TRONG_SO_CO_DINH:
-                # FIX 1: KHÔNG nhân đôi LR — nudge nhẹ nếu sum weight thấp
+                # Nudge the task logits towards the summary when its weight is low
                 with torch.no_grad():
                     w = torch.softmax(model.weight_logits, dim=0)
                     if w[0].item() < MIN_SUM_WEIGHT:
@@ -744,8 +717,8 @@ def train_model(
                             model.weight_logits.data[1] + SUM_LOGIT_FLOOR
                         )
                         print(
-                            f"[INFO] No improvement + sum weight thấp "
-                            f"({w[0].item():.3f}) → nudge logits về sum."
+                            f"[INFO] No improvement + low summary weight "
+                            f"({w[0].item():.3f}) → nudging the logits towards the summary."
                         )
                     else:
                         print(f"[INFO] No improvement in {patience} epochs.")
@@ -755,8 +728,8 @@ def train_model(
             ema.khoi_phuc(model)
         THONG_TIN_HUAN_LUYEN["so_epoch_da_chay"] = epoch
         if early_stop_patience is not None and so_epoch_khong_tang >= early_stop_patience:
-            print(f"[DUNG SOM] {so_epoch_khong_tang} epoch khong cai thien Val Score -> dung o epoch {epoch} "
-                  f"(tot nhat: epoch {THONG_TIN_HUAN_LUYEN.get('epoch_tot_nhat')}, {best_val_score:.4f})")
+            print(f"[EARLY STOP] {so_epoch_khong_tang} epochs without a better Val Score -> stopped at epoch {epoch} "
+                  f"(best: epoch {THONG_TIN_HUAN_LUYEN.get('epoch_tot_nhat')}, {best_val_score:.4f})")
             THONG_TIN_HUAN_LUYEN["dung_som"] = True
             break
 

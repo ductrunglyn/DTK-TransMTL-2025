@@ -1,25 +1,16 @@
-# training_extras.py — nang cap muc 1–3 cho TransMTL_v3 (19/11/2026). Chi bat khi truyen co;
-# mac dinh train_v2 / testing_v2 chay y nhu cu.
+# Optional training components, each enabled by a flag of train.py.
 #
-# Muc 1 — can bang gradient that giua hai tac vu (can_bang_grad):
-#   Do tren checkpoint day du: |grad tom tat| tren encoder chung lon gap ~46 lan |grad tu khoa|
-#   (loss CRF token_mean ~0,02 so voi loss tom tat ~2,5). Nhanh PCGrad cu cong grad THO roi chia
-#   doi, con trong so tu can bang (weight_logits) chi duoc hoc, khong nhan vao grad mo hinh.
-#   Sua: tren cac tham so CHUNG (nhan grad tu ca hai tac vu) dua chuan grad cua moi tac vu ve
-#   cung mot muc (trung binh hai chuan) truoc khi chieu PCGrad; sau do tron bang trong so tu can
-#   bang w_sum, w_key (tong = 1) thay vi chia doi. Tham so rieng tung tac vu giu nguyen grad
-#   (AdamW khong phu thuoc thang do grad tren tham so chi mot tac vu cap grad).
-#
-# Muc 2 — mat can bang nhan (trong_so_lop + o_bias):
-#   Chi 1,26 % token mang nhan khac O. Them loss phu cross-entropy co trong so tren emission
-#   cua nhanh tu khoa: O = 1, B/I/E/S = sqrt(n_O / n_khac_O) dem tren tap TRAIN (~9).
-#   L_key = L_CRF + CE_trong_so. Khi giai ma: tru o_bias vao diem emission cua nhan O roi
-#   chay Viterbi CRF; o_bias chon tren VAL (luoi 0..4), test chay mot lan voi gia tri da chon.
-#
-# Muc 3 — giai ma cum theo am tiet:
-#   Cach cu: nhan subword -> nhan "tu" tach theo khoang trang (\S+) -> cum dinh dau cau
-#   ("Mỹ," khong khop "Mỹ"). Sua: lay span tren subword, doi ra vi tri ky tu, noi rong toi
-#   bien am tiet (\w) va cat dau cau/khoang trang o hai dau -> cum = nguyen van trong bai.
+# 1. Gradient balancing (can_bang_grad). On the shared encoder the summary gradient is about 46 times larger
+#    than the keyphrase gradient. For the parameters that receive gradients from both tasks, both gradients
+#    are scaled to the mean of their norms, projected with PCGrad and mixed with the task weights w_sum and
+#    w_key (sum = 1). Task-specific parameters keep their own gradient.
+# 2. Label imbalance (trong_so_lop, o_bias). Only 1.26 % of the tokens have a label other than O. A weighted
+#    cross-entropy on the emissions is added to the CRF loss: weight 1 for O and sqrt(n_O / n_not_O),
+#    counted on the training split, for B/I/E/S. At decoding, o_bias is subtracted from the O emission before
+#    Viterbi; it is chosen on validation (grid 0..4) and the test set is scored once.
+# 3. Syllable-level phrase decoding. Spans are taken on subwords, converted to character positions, widened
+#    to syllable boundaries (\w) and stripped of outer punctuation, so a phrase is an exact substring of the
+#    article ("Mỹ" instead of "Mỹ,").
 import math
 import re
 
@@ -30,13 +21,13 @@ import torch.nn.functional as F
 _W = re.compile(r"\w", flags=re.UNICODE)
 
 
-# ------------------------------------------------------------------ muc 3 ---
+# ------------------------------------------------ 3. syllable-level decoding ---
 def _la_chu(ch):
     return bool(_W.match(ch))
 
 
 def _cat_bien(text, s, e):
-    """Cat dau cau/khoang trang hai dau roi noi rong toi bien am tiet."""
+    """Strip outer punctuation and spaces, then widen the span to syllable boundaries."""
     n = len(text)
     while s < e and not _la_chu(text[s]):
         s += 1
@@ -52,8 +43,9 @@ def _cat_bien(text, s, e):
 
 
 def giai_ma_cum_am_tiet(nhan, offsets, text):
-    """Nhan BIOES tren subword -> danh sach cum (nguyen van trong bai), cung quy tac khoan
-    dung voi convert_tags_to_keyphrases cu (I/E khong co B van mo cum; O dong cum dang mo)."""
+    """Subword BIOES tags -> list of phrases (exact substrings of the article). As tolerant as
+    convert_tags_to_keyphrases: an I/E without B opens a phrase, O closes an open phrase.
+    """
     spans, cur = [], None          # cur = (t0, t1)
     for t, y in enumerate(nhan):
         y = int(y)
@@ -89,7 +81,7 @@ def offsets_cua(tokenizer, text, n):
     return tokenizer.encode(text).offsets[:n]
 
 
-# ------------------------------------------------------------------ muc 2 ---
+# ------------------------------------------------ 2. label imbalance ---
 def tinh_trong_so_lop(nhan_train, so_nhan=5):
     dem = np.zeros(so_nhan, dtype=np.float64)
     for l in nhan_train:
@@ -110,7 +102,7 @@ def ce_trong_so(emissions, labels, trong_so, ignore_index=-100):
 
 @torch.no_grad()
 def giai_ma_crf(model, emissions, src, pad_idx, o_bias=0.0):
-    """Viterbi CRF voi diem emission cua nhan O bi tru o_bias. Tra ve np.array (B, T)."""
+    """CRF Viterbi with o_bias subtracted from the emission of label O. Returns np.array (B, T)."""
     em = emissions.clone()
     if o_bias:
         em[..., 0] -= o_bias
@@ -123,10 +115,11 @@ def giai_ma_crf(model, emissions, src, pad_idx, o_bias=0.0):
     return out
 
 
-# ------------------------------------------------------------------ muc 1 ---
+# ------------------------------------------------ 1. gradient balancing ---
 def can_bang_va_chieu(grads_sum, grads_key, w_sum, w_key, eps=1e-12):
-    """Dua chuan grad hai tac vu tren tham so CHUNG ve cung muc, chieu PCGrad, tron theo trong so.
-    Tra ve (combined, thong_tin)."""
+    """Scale both task gradients on the SHARED parameters to one norm, project with PCGrad, mix by task weight.
+    Returns (combined, thong_tin).
+    """
     chung = [k for k, (a, b) in enumerate(zip(grads_sum, grads_key)) if a is not None and b is not None]
     n_s = torch.sqrt(sum((grads_sum[k] ** 2).sum() for k in chung)) if chung else torch.tensor(0.0)
     n_k = torch.sqrt(sum((grads_key[k] ** 2).sum() for k in chung)) if chung else torch.tensor(0.0)
@@ -137,7 +130,7 @@ def can_bang_va_chieu(grads_sum, grads_key, w_sum, w_key, eps=1e-12):
     for k in chung:
         gs[k] = gs[k] * hs_s
         gk[k] = gk[k] * hs_k
-    # PCGrad (giong code cu, tung tensor): chieu bo thanh phan xung dot
+    # PCGrad, tensor by tensor: remove the conflicting component
     task = [gs, gk]
     proj = [list(gs), list(gk)]
     for i in range(2):
@@ -155,7 +148,7 @@ def can_bang_va_chieu(grads_sum, grads_key, w_sum, w_key, eps=1e-12):
         if a is None and b is None:
             combined.append(None)
         elif a is None:
-            combined.append(w_key * b)   # tham so rieng: = g/2 khi w = 0,5, nhu cach cu
+            combined.append(w_key * b)  # task-specific parameter (= g/2 when w = 0.5)
         elif b is None:
             combined.append(w_sum * a)
         else:
@@ -163,12 +156,13 @@ def can_bang_va_chieu(grads_sum, grads_key, w_sum, w_key, eps=1e-12):
     return combined, {"chuan_sum": float(n_s), "chuan_key": float(n_k), "ty_le": float(n_s / (n_k + eps))}
 
 
-# ------------------------------------------------ chon o_bias tren VAL ---
+# ------------------------------------------------ choice of o_bias on validation ---
 @torch.no_grad()
 def chon_o_bias(model, loader, gold, tokenizer, pad_idx, device,
                 luoi=(0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0), tra_du_doan=False):
-    """Chay nhanh tu khoa tren VAL mot lan, thu tung o_bias, chon theo Key-F1 micro
-    (vang = toan bo cleaned_keywords, cum giai ma theo am tiet)."""
+    """Run the keyphrase branch once on validation, try every o_bias and choose by micro F1
+    (gold = all phrases of cleaned_keywords, phrases decoded at syllable level).
+    """
     from .evaluation import evaluate_keyphrase_lists
     model.eval()
     du_doan = {b: [] for b in luoi}
@@ -188,6 +182,6 @@ def chon_o_bias(model, loader, gold, tokenizer, pad_idx, device,
         bang[b] = {"P": r["Precision"], "R": r["Recall"], "F1": r["F1-score"],
                    "cum_moi_bai": float(np.mean([len(x) for x in du_doan[b]]))}
     tot = max(luoi, key=lambda b: bang[b]["F1"])
-    if tra_du_doan:   # them 20/11: tra them du doan tren val o o_bias da chon
+    if tra_du_doan:  # also return the validation predictions at the chosen o_bias
         return tot, bang, du_doan[tot]
     return tot, bang

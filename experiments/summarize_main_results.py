@@ -1,9 +1,7 @@
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..")))  # repo root
-# summarize_main_results.py — tong hop KET QUA cho bai bao: mo hinh chinh SinhTK_CQK + bo phieu cum (22/11/2026).
-#   Doc du doan da luu (khong chay mo hinh): tom tat = SinhTK_CQK_test_fkd_giai_ma_tt.pkl (beam4, chan 3-gram,
-#   min 24 BPE, chon tren val), tu khoa = SinhTK_CQK_test_fkd_bau_cum.pkl (beam 8 + bo phieu, chon tren val).
-#   Ra: Results_Score/data_fkd/KET_QUA_BAI_BAO.json (so lieu + bootstrap ghep cap 2 000 lan voi 9 pipeline
-#   va tung tac vu).
+# Main results and paired bootstrap (2,000 resamples) against the nine single-task pipelines and each task,
+# from the saved test predictions (no model is run): summaries = <name>_test_fkd_giai_ma_tt.pkl, keyphrases =
+# <name>_test_fkd_bau_cum.pkl. Output: <runs dir>/<--out>.
 from transmtl import paths
 import ast
 import json
@@ -16,7 +14,7 @@ import pandas as pd
 from transmtl.preprocessing import normalize_text
 
 import argparse
-_ap = argparse.ArgumentParser()   # THEM 25/11: chon mo hinh (mac dinh = mo hinh chinh v4)
+_ap = argparse.ArgumentParser()
 _ap.add_argument("--name", "--ten", dest="ten", metavar="NAME", default="SinhTK_CQK_GSG2_FTMT")
 _ap.add_argument("--out", "--ra", dest="ra", metavar="OUT", default="KET_QUA_BAI_BAO_v4.json")
 _a = _ap.parse_args()
@@ -81,7 +79,7 @@ tung_tac_vu = {f"R-L TransMTL - {a}": ktc(lambda ix, a=a: RL["TransMTL"][ix].mea
                for a in ("TextRank", "LexRank", "T5-small")}
 tung_tac_vu.update({f"F1 TransMTL - {b}": ktc(lambda ix, b=b: F(KK["TransMTL"], ix) - F(KK[b], ix))
                     for b in ("TextRank", "BiLSTM", "PhoBERT")})
-kq = {"mo_hinh_chinh": f"{_a.ten} + bo phieu cum", "chinh": chinh, "pipeline": pipeline,
+kq = {"mo_hinh_chinh": f"{_a.ten} + phrase voting", "chinh": chinh, "pipeline": pipeline,
       "tung_tac_vu": tung_tac_vu}
 json.dump(kq, open(R + _a.ra, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 print(json.dumps({"tom_tat": tom_tat, "P": k["micro"]["Precision"], "R": k["micro"]["Recall"], "F1": f1,

@@ -1,12 +1,14 @@
-"""R1.10 — đo ĐỘ TRỄ các baseline theo ĐÚNG giao thức của experiments/revision/latency.py (TransMTL v4), 12/12/2026.
-Giao thức chung: chỉ chạy khi GPU sạch (kiểm tra ở script hàng đợi); làm nóng 10 lần batch 1 (không tính);
-torch.cuda.synchronize ở ranh giới đo; tính cả sinh đến hết + giải mã ra văn bản / cụm từ khoá;
-(a) batch 1 trên CÙNG 500 bài test ngẫu nhiên (RandomState(0)) như TransMTL; (b) batch 32 trên toàn bộ test theo thứ tự gốc
-(KHÔNG sắp theo độ dài — giống DataLoader của TransMTL). Tách subword (CPU) làm trước, không tính (giống TransMTL).
-Mỗi hệ giữ đúng cấu hình suy luận đã dùng để ra kết quả trong bài (giải mã chọn trên val, độ chính xác số: BF16 tự động cho
-ptr_seq2seq, FP32 cho T5-small và PhoBERT), checkpoint seed 42.
-Cách dùng: python experiments/revision/latency_baselines.py <he>, he ∈ bartpho_sum | vit5_sum | mt5_joint | t5small_sum | phobert_key
-Ra: Results_Score/phan_bien/DO_TRE_BASELINE_<he>.json"""
+"""R1.10 - latency of the baselines with the protocol of experiments/revision/latency.py: idle GPU, 10 warm-up runs
+with batch 1 (not timed), torch.cuda.synchronize around every measurement, generation and conversion to text or
+phrases included.
+(a) batch 1 on the same 500 random test articles as TransMTL (RandomState(0)); (b) batch 32 on the whole test set in
+the original order (not sorted by length). Subword tokenisation (CPU) is done beforehand and not timed.
+Every system keeps the inference configuration of the reported results (decoding chosen on validation; automatic
+BF16 for ptr_seq2seq, FP32 for T5-small and PhoBERT), checkpoint of seed 42.
+Usage: python experiments/revision/latency_baselines.py <system>
+       <system> = bartpho_sum | vit5_sum | mt5_joint | t5small_sum | phobert_key
+Output: Results_Score/phan_bien/DO_TRE_BASELINE_<system>.json
+"""
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..")))  # repo root
 from transmtl import paths
 import json, os, sys, time
@@ -21,9 +23,9 @@ from transformers import AutoTokenizer, AutoModelForSeq2SeqLM, AutoModelForToken
 
 HE = sys.argv[1]
 dev = torch.device("cuda")
-torch.backends.cuda.matmul.allow_tf32 = False; torch.backends.cudnn.allow_tf32 = False   # mặc định PyTorch, ghi rõ
+torch.backends.cuda.matmul.allow_tf32 = False; torch.backends.cudnn.allow_tf32 = False  # PyTorch default, set explicitly
 test = doc_tap("test")
-THU = os.environ.get("THU") == "1"   # chạy thử: 64 bài, 12 bài batch 1, KHÔNG ghi kết quả
+THU = os.environ.get("THU") == "1"  # quick test: 64 articles, nothing is written
 if THU: test = test[:64]
 gpu = lambda: os.popen("nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader").read().strip()
 kq = {"he": HE, "gpu": torch.cuda.get_device_name(0), "khac_tren_gpu": gpu(), "so_bai_test": len(test)}
@@ -39,7 +41,7 @@ if HE in ("bartpho_sum", "vit5_sum", "mt5_joint"):
     tok = AutoTokenizer.from_pretrained(ten_hf); bt = P.BoTach(tok); tok._them_bos = ten_mh.startswith("bartpho")
     d = [P.ma_hoa(b, bt, tok, max_in, 128, False, 512) for b in test]
     mh = P.MoHinh(ten_hf, che_do).to(dev); mh.load_state_dict(torch.load(f"{K}/{ten}.pt", map_location=dev)); mh.eval()
-    kq.update(checkpoint=ten, giai_ma=gm, do_chinh_xac="BF16 tự động (như lúc ra kết quả)", tham_so=sum(p.numel() for p in mh.parameters()))
+    kq.update(checkpoint=ten, giai_ma=gm, do_chinh_xac="automatic BF16 (as in the reported results)", tham_so=sum(p.numel() for p in mh.parameters()))
 
     @torch.no_grad()
     def mot_lo(idx):
@@ -47,7 +49,7 @@ if HE in ("bartpho_sum", "vit5_sum", "mt5_joint"):
         with torch.autocast("cuda", dtype=torch.bfloat16):
             g = mh.s2s.generate(input_ids=x, attention_mask=m, max_new_tokens=128, early_stopping=True, **gm)
         tt = [tok.decode(z, skip_special_tokens=True).strip() for z in g]
-        if che_do == "joint":   # cùng lô: thêm nhánh CRF trích từ khoá (như ptr_seq2seq.trich)
+        if che_do == "joint":  # same batch: add the CRF keyphrase branch
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 enc = mh.s2s.get_encoder()(input_ids=x, attention_mask=m).last_hidden_state
             tk = [cum_tu_nhan(test[i]["content"], test[i]["at"], nn + [0] * (len(test[i]["at"]) - len(nn)))
@@ -61,7 +63,7 @@ elif HE == "t5small_sum":
     d = T.ma_hoa(tok, test, 512, 128)
     mh = AutoModelForSeq2SeqLM.from_pretrained(T.TEN_MO_HINH).to(dev); mh.load_state_dict(torch.load(f"{K}/tom_tat_T5-small.pt", map_location=dev)); mh.eval()
     kq.update(checkpoint="tom_tat_T5-small", giai_ma="num_beams 2, repetition_penalty 2,5, length_penalty 1,0, max_length 128",
-              do_chinh_xac="FP32 (như lúc ra kết quả)", tham_so=sum(p.numel() for p in mh.parameters()))
+              do_chinh_xac="FP32 (as in the reported results)", tham_so=sum(p.numel() for p in mh.parameters()))
 
     @torch.no_grad()
     def mot_lo(idx):
@@ -75,18 +77,18 @@ elif HE == "phobert_key":
     d = [B.cat_doan(b, bt, 254, False) for b in test]
     mh = AutoModelForTokenClassification.from_pretrained(B.TEN_MO_HINH, num_labels=5).to(dev)
     mh.load_state_dict(torch.load(f"{K}/tu_khoa_PhoBERT.pt", map_location=dev)); mh.eval()
-    kq.update(checkpoint="tu_khoa_PhoBERT", do_chinh_xac="FP32 (như lúc ra kết quả)", tham_so=sum(p.numel() for p in mh.parameters()),
-              ghi_chu="bài dài chia đoạn ≤254 subword; mọi đoạn của các bài trong lô chạy chung một lượt")
+    kq.update(checkpoint="tu_khoa_PhoBERT", do_chinh_xac="FP32 (as in the reported results)", tham_so=sum(p.numel() for p in mh.parameters()),
+              ghi_chu="long articles are split into chunks of <= 254 subwords; all chunks of a batch run together")
 
     @torch.no_grad()
     def mot_lo(idx):
         return B.du_doan(mh, [test[i] for i in idx], [d[i] for i in idx], tok, dev, bs=10**6)
 else:
-    raise SystemExit(f"he khong hop le: {HE}")
+    raise SystemExit(f"unknown system: {HE}")
 
-# (a) batch 1 — cùng 500 bài với TransMTL
+# (a) batch 1, the same 500 articles as TransMTL
 idx500 = np.random.RandomState(0).choice(len(test), 500, replace=False).tolist() if not THU else list(range(22))
-for i in idx500[:10]: mot_lo([i])                                  # làm nóng
+for i in idx500[:10]: mot_lo([i])  # warm-up
 torch.cuda.reset_peak_memory_stats(); ts = []
 for i in idx500:
     torch.cuda.synchronize(); t = time.perf_counter(); mot_lo([i]); torch.cuda.synchronize(); ts.append(time.perf_counter() - t)
@@ -94,7 +96,7 @@ ts = np.array(ts)
 kq["batch1"] = {"so_bai": len(ts), "trung_vi_s": float(np.median(ts)), "p95_s": float(np.percentile(ts, 95)), "TB_s": float(ts.mean()),
                 "dinh_VRAM_GiB": torch.cuda.max_memory_allocated() / 2**30}
 print("batch1", kq["batch1"], flush=True)
-# (b) batch 32 — toàn bộ test, thứ tự gốc
+# (b) batch 32, whole test set, original order
 torch.cuda.reset_peak_memory_stats(); tl = []; n = 0
 for s in range(0, len(test), 32):
     idx = list(range(s, min(s + 32, len(test))))

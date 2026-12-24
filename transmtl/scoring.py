@@ -1,11 +1,11 @@
-# scoring.py — cham TransMTL_v3 co nhanh SINH tu khoa (20/11/2026), cung thuoc do voi FKD/baseline.
+# Scoring of the multi-task model with a keyphrase decoder.
 #
-# Moi lua chon giai ma lam tren VAL; TEST chay mot lan voi lua chon da chot:
-#   * Tom tat: beam search DA SUA (beam 4, chan 3-gram), phat do dai lp chon tren n_val_tt bai val.
-#   * Tu khoa: chon cach giai ma theo Key-F1 micro tren toan bo val:
-#       sinh_greedy | sinh_beam (gia thuyet tot nhat) | sinh_beam_hop (hop cum cua cac gia thuyet)
-#       | crf (trich xuat am tiet, o_bias chon tren val) | sinh_hop_crf (cach sinh tot nhat hop crf).
-# Ket qua: <checkpoint>_<hau_to>_results.json (+ pickle du doan tung bai).
+# All decoding choices are made on validation; the test set is scored once with the chosen setting:
+#   * Summary: beam search (beam 4, trigram blocking); the length penalty is chosen on n_val_tt articles.
+#   * Keyphrases, by micro F1 on the whole validation set: sinh_greedy | sinh_beam (top hypothesis) |
+#     sinh_beam_hop (union of the hypotheses) | crf (extraction, o_bias chosen on validation) |
+#     sinh_hop_crf (best generated set joined with crf).
+# Output: <checkpoint>_<suffix>_results.json and a pickle with the predictions of every article.
 from . import paths
 import json
 import os
@@ -45,7 +45,7 @@ def _f1(pred, gold, src):
 
 @torch.no_grad()
 def _chay(model, loader, device, tokenizer, pad_idx, lam_tom_tat=None, lam_tu_khoa=True, beam=4):
-    """Tra ve dict: ref, src, tom_tat{lp: [text]}, sinh_greedy, sinh_beam, sinh_beam_hop."""
+    """Return a dict: ref, src, tom_tat{lp: [text]}, sinh_greedy, sinh_beam, sinh_beam_hop."""
     kq = {"ref": [], "src": [], "tom_tat": {lp: [] for lp in (lam_tom_tat or [])},
           "sinh_greedy": [], "sinh_beam": [], "sinh_beam_hop": []}
     sep_tk, eos, sos = model.tk_sep_idx, model.sep_idx, model.cls_idx
@@ -69,7 +69,7 @@ def _chay(model, loader, device, tokenizer, pad_idx, lam_tom_tat=None, lam_tu_kh
 
 
 def nap(ck, chung, split_dir, len_key=64, buoc_trong_so=True, batch_size=32):
-    """Nap mo hinh sinh tu khoa tu checkpoint + loader val/test (THEM 21/11, tach tu cham())."""
+    """Load a model with a keyphrase decoder from a checkpoint, together with the val/test loaders."""
     device = chung["device"]
     _, val_loader, test_loader, _, pad_idx, w2i, i2w, _, ds, ds_va, ds_te = get_loaders_presplit(
         split_dir, chung["len_in"], chung["len_out"], chung["num_workers"], batch_size,
@@ -78,12 +78,12 @@ def nap(ck, chung, split_dir, len_key=64, buoc_trong_so=True, batch_size=32):
     tok = ds.tokenizer
     st = load_checkpoint_state(ck, device)
     st = {k: v for k, v in st.items() if k != "weight_logits"}
-    # THEM 22/11 (cat bo): tu nhan biet checkpoint KHONG MMoE (khong co khoa mmoe.*) -> dung dung kien truc
+    # A checkpoint without mmoe.* tensors was trained without MMoE
     use_mmoe = chung["use_mmoe"] if any(k.startswith("mmoe.") for k in st) else None
-    # THEM 24/11: cong MMoE theo token khong nhan ra tu khoa tensor (cung hinh dang) -> doc tep cau hinh canh checkpoint
+    # Token-level gates have the same tensor shapes as article-level gates, so read the configuration file
     _ch = ck.replace(".pt", "_cau_hinh.json")
     cong_token = bool(json.load(open(_ch, encoding="utf-8")).get("mmoe_cong_token")) if os.path.exists(_ch) else False
-    # THEM 30/11 (do ben): kien truc ghi canh checkpoint (so lop, dau, DFF, so chuyen gia...) ghi de chung
+    # The architecture stored next to the checkpoint overrides the shared configuration
     if os.path.exists(_ch):
         chung = {**chung, **json.load(open(_ch, encoding="utf-8")).get("kien_truc", {})}
     model = TransformerMTL(
@@ -95,7 +95,7 @@ def nap(ck, chung, split_dir, len_key=64, buoc_trong_so=True, batch_size=32):
         mmoe_use_residual=chung["mmoe_use_residual"], mmoe_gate_temperature=chung["mmoe_gate_temperature"],
         mmoe_residual_scale=chung["mmoe_residual_scale"], use_mmoe=use_mmoe, use_copy=True,
         sinh_tu_khoa=True, buoc_trong_so=buoc_trong_so, max_len_key=len_key,
-        **({"mmoe_cong_token": True} if cong_token else {})).to(device)   # chi truyen khi bat -> tuong thich lop cu
+        **({"mmoe_cong_token": True} if cong_token else {})).to(device)
     model.load_state_dict(st, strict=True)
     model.eval()
     return model, tok, pad_idx, val_loader, test_loader, ds, ds_va, ds_te
@@ -110,7 +110,7 @@ def cham(ck, chung, split_dir, hau_to="test_fkd", dump_path=None, len_key=64, bu
     gold_va = [list(g) for g in ds_va.keywords_text]
     gold_te = [list(g) for g in ds_te.keywords_text]
 
-    # ---- VAL 1: phat do dai tom tat tren n_val_tt bai (chon ngau nhien co dinh) ----
+    # ---- VAL 1: length penalty, on a fixed random subset of n_val_tt articles ----
     idx = np.random.RandomState(0).choice(len(ds_va), min(n_val_tt, len(ds_va)), replace=False).tolist()
     sub = DataLoader(Subset(ds_va, idx), batch_size=batch_size, shuffle=False,
                      collate_fn=CollateCPU(pad_idx=pad_idx, vocab_size=ds.vocab_size))
@@ -120,10 +120,10 @@ def cham(ck, chung, split_dir, hau_to="test_fkd", dump_path=None, len_key=64, bu
                for lp in luoi_lp}
     lp_chon = max(luoi_lp, key=lambda x: bang_lp[x])
     for lp in luoi_lp:
-        log(f"[VAL tom tat] beam {beam} lp {lp}: R-L {bang_lp[lp]:.4f} ({len(idx)} bai)")
-    log(f"[VAL] chon lp = {lp_chon}")
+        log(f"[VAL summary] beam {beam} lp {lp}: R-L {bang_lp[lp]:.4f} ({len(idx)} articles)")
+    log(f"[VAL] selected lp = {lp_chon}")
 
-    # ---- VAL 2: cach giai ma tu khoa (toan bo val) ----
+    # ---- VAL 2: keyphrase decoding, on the whole validation set ----
     v2 = _chay(model, val_loader, device, tok, pad_idx, lam_tom_tat=None, lam_tu_khoa=True, beam=beam)
     src_va = v2["src"]
     ung_vien = {k: v2[k] for k in ("sinh_greedy", "sinh_beam", "sinh_beam_hop")}
@@ -138,10 +138,10 @@ def cham(ck, chung, split_dir, hau_to="test_fkd", dump_path=None, len_key=64, bu
         bang_tk["sinh_hop_crf"] = _f1(ung_vien["sinh_hop_crf"], gold_va, src_va)
     tk_chon = max(bang_tk, key=lambda k: bang_tk[k])
     for k, v in bang_tk.items():
-        log(f"[VAL tu khoa] {k:14s} F1 {v:.4f} | {np.mean([len(x) for x in ung_vien[k]]):.2f} cum/bai")
-    log(f"[VAL] chon tu khoa = {tk_chon} (o_bias crf {o_bias}; sinh tot nhat {sinh_tot})")
+        log(f"[VAL keyphrases] {k:14s} F1 {v:.4f} | {np.mean([len(x) for x in ung_vien[k]]):.2f} phrases/article")
+    log(f"[VAL] selected keyphrase decoding = {tk_chon} (o_bias crf {o_bias}; best generated {sinh_tot})")
 
-    # ---- TEST: mot lan ----
+    # ---- TEST: scored once ----
     vt = _chay(model, test_loader, device, tok, pad_idx, lam_tom_tat=[lp_chon], lam_tu_khoa=True, beam=beam)
     src_te = vt["src"]
     assert len(src_te) == len(gold_te)
@@ -184,8 +184,8 @@ def cham(ck, chung, split_dir, hau_to="test_fkd", dump_path=None, len_key=64, bu
         f"Key-F1 ({tk_chon}) {f1:.4f} P {tu_khoa[tk_chon]['micro']['Precision']:.4f} "
         f"R {tu_khoa[tk_chon]['micro']['Recall']:.4f} | Combined {kq['Combined']:.4f}")
     for k, v in tu_khoa.items():
-        log(f"[TEST tu khoa] {k:14s} F1 {v['micro']['F1-score']:.4f} (present {v['present']['F1-score']:.4f} "
-            f"absent {v['absent']['F1-score']:.4f}) | NFC {v['F1_cham_NFC']:.4f} | {v['cum_moi_bai']:.2f} cum/bai")
+        log(f"[TEST keyphrases] {k:14s} F1 {v['micro']['F1-score']:.4f} (present {v['present']['F1-score']:.4f} "
+            f"absent {v['absent']['F1-score']:.4f}) | NFC {v['F1_cham_NFC']:.4f} | {v['cum_moi_bai']:.2f} phrases/article")
     if dump_path:
         import pickle
         rec = [{"article_id": a, "pred_sum": ps, "ref_sum": rf, "gold_kws": g,

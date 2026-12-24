@@ -1,15 +1,13 @@
-# regularization.py — cac bien phap chong qua khop cho TransMTL_v3 (20/11/2026).
-#   SinhTK quá khớp sớm: Val KeyLoss thap nhat epoch 12, Val SumLoss thap nhat epoch 24, train loss
-#   van giam. Bat bang co trong train.py (mac dinh tat -> nhu cu):
-#     * nll_lam_muot : label smoothing tren phan phoi CUOI (da tron chep) cua hai decoder sinh.
-#     * EMA          : trung binh truot trong so; val/luu checkpoint bang trong so EMA.
-#   (word dropout + attention dropout nam trong model.py)
+# Regularisation of the training loop: label smoothing on the final (copy-mixed) distribution of both
+# decoders, and an exponential moving average (EMA) of the weights used for validation and checkpoints.
+# Word dropout and attention dropout are in model.py.
 import torch
 
 
 def nll_lam_muot(log_probs, targets, pad_idx, ignore_index, eps):
-    """(1-eps) * NLL(token dung) + eps * TB_v(-log p_v), trung binh tren token khong phai pad.
-    log_probs: (B, T, V) log cua phan phoi cuoi; targets: (B, T') da can le (khong co <sos>)."""
+    """(1 - eps) * NLL(target) + eps * mean_v(-log p_v), averaged over the non-pad tokens.
+    log_probs: (B, T, V), log of the final distribution; targets: (B, T'), aligned, without <sos>.
+    """
     T = min(log_probs.size(1), targets.size(1))
     lp = log_probs[:, :T, :]
     tgt = targets[:, :T].to(lp.device)
@@ -22,7 +20,7 @@ def nll_lam_muot(log_probs, targets, pad_idx, ignore_index, eps):
 
 
 class EMA:
-    """Trung binh truot trong so (bo qua weight_logits). decay hieu dung = min(decay, (1+t)/(10+t))."""
+    """EMA of the weights (weight_logits excluded). Effective decay = min(decay, (1+t)/(10+t))."""
 
     def __init__(self, model, decay=0.999, bo_qua=("weight_logits",)):
         self.decay = float(decay)

@@ -1,8 +1,10 @@
-"""R3.10 — bộ đồng nghĩa CHỈ dựa trên train (12/12/2026).
-Bỏ mọi mục (mục đầu hoặc mục con) mà dạng chuẩn hoá có trong từ khoá vàng của val hoặc test nhưng KHÔNG có trong từ khoá vàng của train.
-Mục không phải từ khoá vàng ở tập nào được giữ (không mang thông tin nhãn của val/test). Nhóm còn < 2 mục thì bỏ.
-Nếu mục đầu bị bỏ, mục con đầu tiên còn lại làm mục đầu (nhúng chỉ dùng tập các mục của nhóm, không phân biệt mục đầu).
-Ra: CoKhanh/Data/vietnamese_synonyms_chi_train.json + Results_Score/phan_bien/DONG_NGHIA_CHI_TRAIN.json"""
+"""R3.10 - synonym resource restricted to the training split.
+Drops every entry (head or member) whose normalised form is a gold keyphrase of val or test but NOT of train.
+Entries that are not gold keyphrases in any split are kept, because they carry no label information. Groups with
+fewer than two entries are dropped. If a head is dropped, the first remaining member becomes the head (the
+embedding step uses the set of entries only, so the head has no special role).
+Output: vietnamese_synonyms_train_only.json in the data folder and Results_Score/phan_bien/DONG_NGHIA_CHI_TRAIN.json
+"""
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..")))  # repo root
 from transmtl import paths
 import json, sys
@@ -25,7 +27,7 @@ for dau, ds in syn.items():
     if len(giu) < 2:
         bo_nhom += 1; continue
     k = giu[0]; j = 1
-    while k in moi:            # hai nhóm trùng mục đầu mới -> giữ cả hai (đổi khoá bằng dấu cách cuối; nhung_sua bỏ khoảng trắng hai đầu)
+    while k in moi:  # two groups with the same new head: keep both (trailing space in the key; the embedding step strips it)
         k = giu[0] + " " * j; j += 1
     moi[k] = giu[1:]
 json.dump(moi, open(RA, "w", encoding="utf-8"), ensure_ascii=False, indent=1)

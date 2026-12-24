@@ -1,10 +1,12 @@
-"""R1.4 — tách 300 bài để NGƯỜI gán nhãn (đánh giá tóm tắt), 09/12/2026.
-- Lấy ĐỦ 300 bài của MAU_DANH_GIA_300.csv (đã chọn trước khi xem kết quả, phân tầng độ dài × chủ đề, seed 42),
-  trùng với mẫu LLM giám khảo (đo được độ đồng thuận người–LLM).
-- Mỗi bài có 4 bản tóm tắt, xáo thứ tự và ẩn tên hệ thống (mã A–D): TransMTL v4, BARTpho-syllable,
-  mT5-base đa nhiệm + CRF, tóm tắt vàng của biên tập viên.
-- Tiêu chí giống LLM giám khảo: đúng nguồn, bao quát, mạch lạc, không dư thừa (1–5) + có lỗi sự kiện + loại lỗi.
-Ra: gan_nhan_300/ (phiếu .xlsx, bài gốc .txt, danh sách) và KHOÁ giải mã ở Results_Score/phan_bien/ (KHÔNG đưa người chấm)."""
+"""R1.4 - build the sheets for the human evaluation of the summaries.
+- All 300 articles of MAU_DANH_GIA_300.csv (chosen before looking at any result, stratified by length x topic,
+  seed 42), the same sample as for the LLM judge.
+- Four summaries per article in random order with hidden system names (codes A-D): TransMTL, BARTpho-syllable,
+  multi-task mT5-base + CRF and the editor's reference summary.
+- Criteria as for the LLM judge: faithfulness, coverage, coherence, non-redundancy (1-5), factual-error flag, error type.
+The instructions and column headers are in Vietnamese because the annotators are Vietnamese (glossary in README.md).
+Output: gan_nhan_300/ (.xlsx sheet, .txt articles, list) and the key in Results_Score/phan_bien/ (hidden from annotators).
+"""
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..")))  # repo root
 from transmtl import paths
 import os, sys, numpy as np, pandas as pd
@@ -17,7 +19,7 @@ N = 300; RA = "gan_nhan_300"; KHOA = "Results_Score/phan_bien/GAN_NHAN_300_KHOA.
 HE = ["TransMTL v4", "BARTpho-syllable", "mT5-base đa nhiệm + CRF", "Tóm tắt vàng (biên tập viên)"]
 mau = pd.read_csv("Results_Score/phan_bien/MAU_DANH_GIA_300.csv")
 rng = np.random.RandomState(42)
-chon = mau.article_id.tolist()   # 09/12: người dùng chọn lấy ĐỦ 300 bài của mẫu
+chon = mau.article_id.tolist()
 assert len(chon) == N
 ds = mau.set_index("article_id").loc[chon].reset_index()
 
@@ -70,4 +72,4 @@ dcl = DataValidation(type="list", formula1='"có,không"', allow_blank=True); ws
 dll = DataValidation(type="list", formula1='"không,thực thể,con số,quan hệ,khác"', allow_blank=True); ws.add_data_validation(dll); dll.add(f"L2:L{cuoi}")
 ws.freeze_panes = "G2"; ws.auto_filter.ref = f"A1:M{cuoi}"
 wb.save(f"{RA}/PHIEU_GAN_NHAN_300.xlsx")
-print(N, "bài;", len(hang), "dòng phiếu;", ds.nhom_dai.value_counts().to_dict(), ds.chu_de.value_counts().to_dict())
+print(N, "articles;", len(hang), "sheet rows;", ds.nhom_dai.value_counts().to_dict(), ds.chu_de.value_counts().to_dict())

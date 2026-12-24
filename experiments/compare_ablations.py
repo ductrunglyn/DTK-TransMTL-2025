@@ -1,11 +1,10 @@
 import os as _os, sys as _sys; _sys.path.insert(0, _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..")))  # repo root
-# compare_ablations.py — BANG 11 (cat bo) cho mo hinh chot SinhTK_CQK + bo phieu cum (23/11/2026).
-#   Doc du doan da luu (khong chay mo hinh) cua mo hinh chinh va cac ban cat bo:
-#     tom tat  = <ten>_test_fkd_giai_ma_tt.pkl  (giai ma tom tat chon tren val, cung quy trinh)
-#     tu khoa  = <ten>_test_fkd_bau_cum.pkl     (beam + bo phieu cum chon tren val, cung quy trinh)
-#   Bootstrap GHEP CAP theo bai test (2 000 lan, seed 42, cung bo mau voi summarize_main_results.py):
-#     hieu = ban cat bo - mo hinh chinh (am = thanh phan bi bo CO dong gop).
-#   Ra: Results_Score/data_fkd/CAT_BO_BANG11.json + in bang Markdown. Ban nao chua xong thi bo qua.
+# Ablation table, computed from the saved test predictions (no model is run).
+#   summaries  = <name>_test_fkd_giai_ma_tt.pkl  (decoding chosen on validation)
+#   keyphrases = <name>_test_fkd_bau_cum.pkl     (beam search + phrase voting chosen on validation)
+# Paired bootstrap over the test articles (2,000 resamples, seed 42, the same resamples as in
+# summarize_main_results.py); difference = ablated variant - main model, so a negative value means that the
+# removed component contributes. Variants without results are skipped.
 from transmtl import paths
 import json
 import os
@@ -18,7 +17,7 @@ from transmtl.evaluation import evaluate_keyphrase_full, normalize_phrase, tao_r
 from transmtl.preprocessing import normalize_text
 
 import argparse
-ap = argparse.ArgumentParser()   # THEM 24/11: dung chung cho so sanh nang cap (mac dinh = Bang 11 cu)
+ap = argparse.ArgumentParser()
 ap.add_argument("--main", "--chinh", dest="chinh", metavar="MAIN", default="SinhTK_CQK")
 ap.add_argument("--variants", "--ban", dest="ban", metavar="VARIANTS", default="SinhTK_CQK_NoMMoE:w/o MMoE,SinhTK_CQK_NoSyn:w/o Synonym,SinhTK_CQK_NoMMoE_NoSyn:w/o MMoE + Synonym")
 ap.add_argument("--out", "--ra", dest="ra", metavar="OUT", default="CAT_BO_BANG11.json")
@@ -47,7 +46,7 @@ def nap(ten, ids=None):
     tt = pickle.load(open(p_tt, "rb")); tk = pickle.load(open(p_tk, "rb"))
     assert tt["article_id"] == tk["article_id"]
     if ids is not None:
-        assert tt["article_id"] == ids, f"{ten}: thu tu bai test khac mo hinh chinh"
+        assert tt["article_id"] == ids, f"{ten}: test article order differs from the main model"
     rr = [sc.score(r, p) for r, p in zip(tt["ref_sum"], tt["pred_sum"])]
     src = [normalize_text(te.loc[i, "content"]) for i in tt["article_id"]]
     k = evaluate_keyphrase_full(tk["pred_kws"], tk["gold_kws"], src)
@@ -79,11 +78,11 @@ def ktc(f):
 
 
 kq = {"mo_hinh_chinh": {"ten": CHINH, **so0}, "cat_bo": {}}
-dong = [f"| TransMTL (đầy đủ) | {so0['ROUGE-L']:.4f} | {so0['F1']:.4f} | {so0['Combined']:.4f} | – | – | – | {so0.get('epoch_tot_nhat')} |"]
+dong = [f"| TransMTL (full) | {so0['ROUGE-L']:.4f} | {so0['F1']:.4f} | {so0['Combined']:.4f} | – | – | – | {so0.get('epoch_tot_nhat')} |"]
 for ten, nhan in BAN:
     r = nap(ten, ids)
     if r is None:
-        print(f"[chua xong] {ten}"); continue
+        print(f"[no results yet] {ten}"); continue
     _, rl, kk, so = r
     h = {"Combined": ktc(lambda ix: (rl[ix].mean() + F(kk, ix)) / 2 - (rl0[ix].mean() + F(kk0, ix)) / 2),
          "ROUGE-L": ktc(lambda ix: rl[ix].mean() - rl0[ix].mean()),
@@ -93,6 +92,6 @@ for ten, nhan in BAN:
     dong.append(f"| {nhan} | {so['ROUGE-L']:.4f} | {so['F1']:.4f} | {so['Combined']:.4f} | {f(h['ROUGE-L'])} | "
                 f"{f(h['F1'])} | {f(h['Combined'])} | {so.get('epoch_tot_nhat')} |")
 json.dump(kq, open(R + _a.ra, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-print("| Cấu hình | R-L | F1 | Combined | ΔR-L [KTC 95 %] | ΔF1 [KTC 95 %] | ΔCombined [KTC 95 %] | Epoch tốt nhất |")
+print("| Configuration | R-L | F1 | Combined | ΔR-L [95 % CI] | ΔF1 [95 % CI] | ΔCombined [95 % CI] | Best epoch |")
 print("|---|---|---|---|---|---|---|---|")
 print("\n".join(dong))
